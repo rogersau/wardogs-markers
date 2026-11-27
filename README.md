@@ -50,7 +50,7 @@ The CLI also defaults to kills. Repeat `--group` or `--event` to include more ty
 
 ## Build and test
 
-Use PowerShell 7, the .NET 10 SDK and a native Gyan FFmpeg distribution with ffmpeg.exe and ffprobe.exe on PATH. The build produces `dist/portable/WardogsScanner.exe`. GitHub Actions builds the executable on Windows for pushes and pull requests. Version tags publish the executable and its SHA-256 checksum to Releases.
+Use PowerShell 7, the .NET 10 SDK and the Gyan FFmpeg 7.1.1 full Windows build with ffmpeg.exe and ffprobe.exe on PATH. The workflow verifies the upstream archive by SHA-256. The build produces `dist/portable/WardogsScanner.exe`. GitHub Actions builds the executable on Windows for pushes and pull requests. Version tags publish the executable and its SHA-256 checksum to Releases.
 
 ```powershell
 .\build.ps1

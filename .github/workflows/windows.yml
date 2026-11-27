@@ -24,31 +24,23 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP/ffmpeg.7z"
-          curl.exe --fail --location --retry 3 --silent --show-error --output $archive https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.7z
+          curl.exe --fail --location --retry 3 --silent --show-error --output $archive https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.7z
           if ($LASTEXITCODE) { throw 'FFmpeg download failed' }
-          if ((Get-FileHash $archive).Hash -ne '23ad8969fbe701d44e6e7e2b97c5fae4a71224fc33a2560a9034e5110d029d15') { throw 'FFmpeg checksum mismatch' }
+          if ((Get-FileHash $archive).Hash -ne 'e5bbf665b9a43219d97a15c2dd2cdeb9b11bcb689d88a2177c4f754b4e20f793') { throw 'FFmpeg checksum mismatch' }
           7z x -y "-o$env:RUNNER_TEMP" $archive | Out-Null
           if ($LASTEXITCODE) { throw 'FFmpeg extraction failed' }
-          "$env:RUNNER_TEMP/ffmpeg-8.1.1-essentials_build/bin" >> $env:GITHUB_PATH
+          "$env:RUNNER_TEMP/ffmpeg-7.1.1-full_build/bin" >> $env:GITHUB_PATH
       - name: Build the portable x64 EXE
         shell: pwsh
         run: ./build.ps1
       - name: Check the EXE without installed media tools
-        id: check
         shell: pwsh
         run: |
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = "$env:RUNNER_TEMP/standalone-check"
           & ./dist/portable/WardogsScanner.exe --check | Out-Host
-          if ($LASTEXITCODE -eq 2) {
-            Write-Host '::notice::The runner has no English OCR capability. Video tools passed. OCR fixtures require Windows English OCR.'
-            'ocr=false' >> $env:GITHUB_OUTPUT
-            exit 0
-          }
-          if ($LASTEXITCODE) { throw 'Standalone check failed' }
-          'ocr=true' >> $env:GITHUB_OUTPUT
+          if ($LASTEXITCODE) { throw 'Bundled tools or Windows English OCR unavailable' }
       - name: Test the catalogue, clips and wallet
-        if: steps.check.outputs.ocr == 'true'
         shell: pwsh
         run: |
           $app = (Resolve-Path dist/portable/WardogsScanner.exe).Path
