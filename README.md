@@ -18,3 +18,5 @@ The portable EXE includes .NET, FFmpeg and FFprobe. Its first launch unpacks the
 ## Building From Source
 
 On Windows x64, install PowerShell 7 and the .NET 10 SDK. Run `./build.ps1` to download the checksum-verified FFmpeg 7.1.1 essentials tools and build `dist/portable/WardogsScanner.exe`. Run `dotnet test` with English OCR enabled and FFmpeg and FFprobe on PATH to test event detection, highlights, markers, Steam events and wallet changes.
+
+If the HUD moves, start with the 1080p crop sizes in `src/Scanner.cs` and the wallet bounds in `src/WalletReader.cs`. Reward names are in `src/events.txt`. [Game data used for the event list](https://github.com/Kiyogitpy/wardogs-data-docs/tree/9161d7813b5e00c142e0ced917aaeb48aa164222/data/Wardogs)
