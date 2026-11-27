@@ -3,7 +3,7 @@ using Windows.Media.Ocr;
 
 namespace WardogsScanner;
 
-internal record Reading(string Label, string Raw, string Reward, bool Known, double Y, bool Flash = false, bool Exact = true);
+internal record Reading(string Label, string Raw, string Reward, bool Known, double Y, bool Flash = false, bool Exact = true, bool FromRetry = false);
 internal static partial class Labels
 {
     private static readonly Dictionary<string, string> Lookup = Catalogue.OcrLabels.ToDictionary(Key);
@@ -175,6 +175,9 @@ internal sealed class Tracker(double fps)
         {
             neighbors.RemoveAll(e => e.End < track.Start - 2.5);
             while (next < Events.Count && Events[next].Start <= track.Start + 2.5) neighbors.Add(Events[next++]);
+            // A contrast-only glimpse can misread the cash flash. Require a
+            // second sighting before it becomes a separate timeline event.
+            if (track.Samples == 1 && track.First.FromRetry) continue;
             if (track.Samples < 2 && (!track.First.Known || ((track.First.Label.Length <= 4 || !track.First.Exact) && track.Cash.Length + track.Xp.Length == 0))) continue;
             if (!track.First.Known && neighbors.Any(other => other.First.Known &&
                 other.First.Label.Replace(" ", "").EndsWith(track.First.Label.Replace(" ", ""), StringComparison.Ordinal) &&

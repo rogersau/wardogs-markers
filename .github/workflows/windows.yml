@@ -20,16 +20,6 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - name: Get pinned Windows media tools
-        shell: pwsh
-        run: |
-          $archive = "$env:RUNNER_TEMP/ffmpeg.7z"
-          curl.exe --fail --location --retry 3 --silent --show-error --output $archive https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.7z
-          if ($LASTEXITCODE) { throw 'FFmpeg download failed' }
-          if ((Get-FileHash $archive).Hash -ne 'e5bbf665b9a43219d97a15c2dd2cdeb9b11bcb689d88a2177c4f754b4e20f793') { throw 'FFmpeg checksum mismatch' }
-          7z x -y "-o$env:RUNNER_TEMP" $archive | Out-Null
-          if ($LASTEXITCODE) { throw 'FFmpeg extraction failed' }
-          "$env:RUNNER_TEMP/ffmpeg-7.1.1-full_build/bin" >> $env:GITHUB_PATH
       - name: Build the portable x64 EXE
         shell: pwsh
         run: ./build.ps1
@@ -38,24 +28,28 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = "$env:RUNNER_TEMP/standalone-check"
-          & ./dist/portable/WardogsScanner.exe --check | Out-Host
+          $check = & ./dist/portable/WardogsScanner.exe --check | Out-String
+          $check | Write-Host
           if ($LASTEXITCODE) { throw 'Bundled tools or Windows English OCR unavailable' }
+          if ($check -notmatch 'ffmpeg version 7\.1\.1-essentials_build' -or $check -notmatch 'ffprobe version 7\.1\.1-essentials_build') { throw 'Unexpected media tools in the package' }
+          # Generate and probe the test fixtures using the exact shipped tools.
+          (Get-ChildItem $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR -Recurse -Filter ffmpeg.exe).DirectoryName >> $env:GITHUB_PATH
       - name: Test the catalogue, clips and wallet
         shell: pwsh
         run: |
           $app = (Resolve-Path dist/portable/WardogsScanner.exe).Path
-          ./tests/Test-Catalogue.ps1 -Scanner $app
-          ./tests/Test-Money.ps1 -Scanner $app
+          dotnet test -c Release "-p:ScannerUnderTest=$app"
       - name: Generate download checksum
         shell: pwsh
         run: |
-          $hash = (Get-FileHash dist/portable/WardogsScanner.exe).Hash.ToLowerInvariant()
-          "$hash  WardogsScanner.exe" | Set-Content -Encoding ascii dist/portable/SHA256SUMS.txt
+          Get-FileHash dist/portable/WardogsScanner.exe,dist/portable/WardogsScanner-win-x64.zip |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Encoding ascii dist/portable/SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: WardogsScanner-win-x64
           path: |
-            dist/portable/WardogsScanner.exe
+            dist/portable/WardogsScanner-win-x64.zip
             dist/portable/SHA256SUMS.txt
           compression-level: 0
           if-no-files-found: error
@@ -78,5 +72,6 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          unzip -q WardogsScanner-win-x64.zip WardogsScanner.exe
           sha256sum -c SHA256SUMS.txt
-          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "WARDOGS Timeline Scanner $TAG" --notes "Download WardogsScanner.exe below and double-click it on Windows x64. The portable build includes the .NET runtime, FFmpeg and FFprobe. Scanning uses the English OCR capability in Windows 10 (2004+) or Windows 11." WardogsScanner.exe SHA256SUMS.txt
+          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "WARDOGS Timeline Scanner $TAG" --notes "Download WardogsScanner.exe and open it on Windows x64, or extract the same EXE from the smaller ZIP. Requires Windows 10 (2004+) or Windows 11 with English OCR." WardogsScanner.exe WardogsScanner-win-x64.zip SHA256SUMS.txt

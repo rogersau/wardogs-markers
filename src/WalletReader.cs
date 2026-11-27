@@ -1,8 +1,5 @@
 using System.Globalization;
 using System.Reflection;
-using System.Runtime.InteropServices.WindowsRuntime;
-using Windows.Graphics.Imaging;
-using Windows.Media.Ocr;
 using System.Text.RegularExpressions;
 
 namespace WardogsScanner;
@@ -18,10 +15,16 @@ internal sealed class BalanceTracker
     private double first, last;
     private int reads;
 
-    private readonly byte[] magnified = new byte[WalletReader.Width * 2 * 68];
+    // Gameplay and menu coordinates below are measured on a 1080p frame.
+    // The decoder normalizes both layouts before reading either wallet.
+    private const int TextTop = 18, TextHeight = 34, Zoom = 2;
+    // Right edge of the last digit relative to its crop, before OCR enlargement.
+    private const int GameMinInset = 23, GameMaxInset = 36, MenuMinInset = 2, MenuMaxInset = 14;
+    private readonly EnglishOcr engine = new();
+    private readonly byte[] magnified = new byte[WalletReader.Width * TextHeight * Zoom * Zoom];
     private double lastOcr = double.NegativeInfinity;
 
-    public async Task Observe(byte[] frame, int offset, int stride, double time, OcrEngine engine, Action<double, string>? trace)
+    public async Task Observe(byte[] frame, int offset, int stride, double time, Action<double, string>? trace)
     {
         int gameOffset = offset + WalletReader.StripWidth - WalletReader.Width;
         var menu = WalletReader.MenuWallet(frame.AsSpan(offset), stride);
@@ -34,8 +37,8 @@ internal sealed class BalanceTracker
         }
         if (shape == null && time - lastOcr < 0.45) return;
         long? ocr = menu is { } box
-            ? await ReadText(frame, offset + box.Left, stride, box.Width, 4, 28, engine)
-            : await ReadText(frame, gameOffset, stride, WalletReader.Width, 46, 72, engine);
+            ? await ReadText(frame, offset + box.Left, stride, box.Width, MenuMinInset, MenuMaxInset)
+            : await ReadText(frame, gameOffset, stride, WalletReader.Width, GameMinInset, GameMaxInset);
         lastOcr = time;
         trace?.Invoke(time, $"Wallet glyphs {shape} OCR {ocr}");
         // New balances need agreement across time. A change supported by just
@@ -43,17 +46,16 @@ internal sealed class BalanceTracker
         if (ocr.HasValue) Record(time, ocr.Value, ocr == shape);
     }
 
-    private async Task<long?> ReadText(byte[] frame, int offset, int stride, int cropWidth, int minInset, int maxInset, OcrEngine engine)
+    private async Task<long?> ReadText(byte[] frame, int offset, int stride, int cropWidth, int minInset, int maxInset)
     {
-        int width = cropWidth * 2;
-        const int height = 68;
+        int width = cropWidth * Zoom;
+        const int height = TextHeight * Zoom;
         for (int y = 0; y < height; y++)
-            for (int x = 0; x < width; x++) magnified[y * width + x] = frame[offset + (18 + y / 2) * stride + x / 2];
-        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(magnified.AsBuffer(), BitmapPixelFormat.Gray8, width, height);
-        var result = await engine.RecognizeAsync(bitmap);
+            for (int x = 0; x < width; x++) magnified[y * width + x] = frame[offset + (TextTop + y / Zoom) * stride + x / Zoom];
+        var result = await engine.Read(magnified, width, height);
         var words = result.Lines.SelectMany(l => l.Words).Where(w => w.BoundingRect.Height is >= 16 and <= 49)
             .OrderBy(w => w.BoundingRect.X).ToArray();
-        if (words.Length == 0 || words[^1].BoundingRect.Right < width - maxInset || words[^1].BoundingRect.Right > width - minInset) return null;
+        if (words.Length == 0 || words[^1].BoundingRect.Right < width - maxInset * Zoom || words[^1].BoundingRect.Right > width - minInset * Zoom) return null;
         string row = string.Concat(words.Select(w => w.Text)).Replace(" ", "");
         int dollar = row.LastIndexOf('$');
         if (dollar < 0) return null;
@@ -83,6 +85,10 @@ internal sealed class BalanceTracker
 internal static partial class WalletReader
 {
     public const int Width = 190, StripWidth = 350, Height = 56;
+    // If the HUD font changes, measure the text bounds in a normalized crop.
+    // Each wallet-glyphs.txt row stores a symbol, its width and 8x19 ink samples.
+    // Windows OCR also reads amounts when a glyph no longer matches a template.
+    private const int GlyphTop = 26, RightInset = 30;
     private const int GlyphRows = 19, GlyphCols = 8, GlyphSize = GlyphRows * GlyphCols;
     private sealed record Glyph(char Symbol, int Width, byte[] Ink);
     private static readonly Glyph[] Templates = Load();
@@ -148,10 +154,10 @@ internal static partial class WalletReader
         histogram.Clear();
         for (int x = 0; x < Width - 20; x++)
         {
-            int background = (pixels[23 * stride + x] + pixels[46 * stride + x]) / 2;
+            int background = (pixels[(GlyphTop - 3) * stride + x] + pixels[(GlyphTop + GlyphRows + 1) * stride + x]) / 2;
             for (int y = 0; y < GlyphRows; y++)
             {
-                byte light = (byte)Math.Max(0, pixels[(26 + y) * stride + x] - background);
+                byte light = (byte)Math.Max(0, pixels[(GlyphTop + y) * stride + x] - background);
                 ink[y * Width + x] = light;
                 columns[x] = Math.Max(columns[x], light);
                 if (x is >= 120 and < 161) histogram[light]++;
@@ -161,9 +167,9 @@ internal static partial class WalletReader
         while (peak > 0 && count < 45) count += histogram[--peak];
         if (peak < 18) return null;
         int threshold = Math.Max(12, peak * 29 / 100);
-        int right = Width - 26;
-        while (right >= Width - 34 && columns[right] <= threshold) right--;
-        if (right < Width - 34) return null;
+        int right = Width - RightInset + 4;
+        while (right >= Width - RightInset - 4 && columns[right] <= threshold) right--;
+        if (right < Width - RightInset - 4) return null;
         Span<char> text = stackalloc char[20];
         int pos = text.Length;
         while (right >= 0 && pos > 0)

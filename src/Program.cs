@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -7,17 +6,10 @@ namespace WardogsScanner;
 
 internal static class Program
 {
-    [DllImport("kernel32.dll")]
-    private static extern bool AttachConsole(uint id);
-
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0].StartsWith("--"))
-        {
-            AttachConsole(uint.MaxValue);
-            return Cli(args).GetAwaiter().GetResult();
-        }
+        if (args.Length > 0 && args[0].StartsWith("--")) return Cli(args).GetAwaiter().GetResult();
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm(args));
         return 0;
@@ -58,7 +50,7 @@ internal static class Program
                     string version = await Media.Run(tool, ["-version"], stop.Token);
                     Console.WriteLine(version.Split('\n')[0].Trim());
                 }
-                bool english = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("en")) != null;
+                bool english = EnglishOcr.TryCreate() != null;
                 Console.WriteLine(english ? "English OCR ready." : "English OCR is missing. Install English OCR in Windows language options.");
                 return english ? 0 : 2;
             }
@@ -70,7 +62,7 @@ internal static class Program
             int fps = 3;
             bool highlights = false, trace = false;
             var selection = new EventSelection();
-            string device = "auto";
+            string device = "cpu";
             for (int i = 1; i < args.Length; i++)
             {
                 switch (args[i])

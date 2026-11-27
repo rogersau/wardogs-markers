@@ -34,9 +34,11 @@ $video=Join-Path $work 'catalogue.mkv'
 & ffmpeg -hide_banner -loglevel error -framerate 1/2 -i "$work/frame%03d.png" -f lavfi -i 'anullsrc=r=48000:cl=stereo' -map 0:v -map 1:a -map 1:a -c:v libx264 -preset ultrafast -pix_fmt yuv420p -r 12 -c:a aac -shortest $video
 if ($LASTEXITCODE) { throw 'Fixture encode failed' }
 function Invoke-Scanner([string[]]$Options) {
-    if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @Options | Out-Host }
-    else { & $Scanner @Options | Out-Host }
+    $summary = if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @Options }
+               else { & $Scanner @Options | Out-String }
     if ($LASTEXITCODE) { throw "Scanner failed ($LASTEXITCODE)" }
+    if (($summary -join ' ') -notmatch '\| CPU \|') { throw "Missing CPU scan summary on stdout: $summary" }
+    $summary | Out-Host
 }
 Invoke-Scanner @('--scan','--all-events','--highlights','--out',$work.FullName,$video)
 $events = @(Import-Csv "$work/catalogue.csv")

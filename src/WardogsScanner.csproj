@@ -15,4 +15,12 @@
   <ItemGroup Condition="'$(BundleSupportDir)' != ''">
     <Content Include="$(BundleSupportDir)\**\*" Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="Always" />
   </ItemGroup>
+  <!-- Exercise the scanner with generated videos without a test-runner package. -->
+  <Target Name="TestScanner" AfterTargets="VSTest" DependsOnTargets="Build">
+    <PropertyGroup>
+      <ScannerUnderTest Condition="'$(ScannerUnderTest)' == ''">$(TargetPath)</ScannerUnderTest>
+    </PropertyGroup>
+    <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)/../tests/Test-Catalogue.ps1&quot; -Scanner &quot;$(ScannerUnderTest)&quot;" />
+    <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)/../tests/Test-Money.ps1&quot; -Scanner &quot;$(ScannerUnderTest)&quot;" />
+  </Target>
 </Project>

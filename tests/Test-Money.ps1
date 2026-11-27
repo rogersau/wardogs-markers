@@ -38,13 +38,25 @@ try {
 $video=Join-Path $out 'wallet.mp4'
 & ffmpeg -v error -framerate 6 -i "$out/f%03d.png" -c:v libx264 -preset ultrafast -pix_fmt yuv420p $video
 if ($LASTEXITCODE){throw 'Encode failed'}
-if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner --scan --fps 6 --out "$out/results" $video }
-else { & $Scanner --scan --fps 6 --out "$out/results" $video | Out-Host }
-if ($LASTEXITCODE){throw 'Scan failed'}
-$points=@(Import-Csv "$out/results/money/wallet.csv")
-$values=$points.balance -join ','
-if ($values -ne '12000,13500,13500,10250,0,-100,8765' -or $points[-1].net_change -ne '-3235' -or $points[3].change -ne '-3250') {
-    throw "Unexpected money timeline [$values]. See $out"
+# The decoder maps both gameplay and menu crops back to 1080p coordinates.
+foreach ($height in 1080,1440) {
+    $inputVideo = $video
+    if ($height -eq 1440) {
+        $inputVideo = Join-Path $out 'wallet-1440.mp4'
+        & ffmpeg -v error -i $video -vf scale=2560:1440 -c:v libx264 -preset ultrafast -crf 13 $inputVideo
+        if ($LASTEXITCODE) { throw '1440p fixture encode failed' }
+    }
+    $results = Join-Path $out "results-$height"
+    $options = @('--scan','--fps','6','--out',$results,$inputVideo)
+    if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @options | Out-Host }
+    else { & $Scanner @options | Out-Host }
+    if ($LASTEXITCODE) { throw 'Scan failed' }
+    $stem = [IO.Path]::GetFileNameWithoutExtension($inputVideo)
+    $points = @(Import-Csv "$results/money/$stem.csv")
+    $values = $points.balance -join ','
+    if ($values -ne '12000,13500,13500,10250,0,-100,8765' -or $points[-1].net_change -ne '-3235' -or $points[3].change -ne '-3250') {
+        throw "Unexpected ${height}p money timeline [$values]. See $out"
+    }
+    if (@(Import-Csv "$results/$stem.csv").Count -ne 0) { throw 'Wallet was counted as a kill' }
 }
-if (@(Import-Csv "$out/results/wallet.csv").Count -ne 0) {throw 'Wallet was counted as a kill'}
 "Passed wallet opening, credit, debit, zero, negative, menu token exclusion, hidden HUD, one-frame noise and kills-only export. $out"

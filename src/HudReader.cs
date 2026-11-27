@@ -1,20 +1,13 @@
-using System.Numerics;
-using System.Runtime.InteropServices.WindowsRuntime;
-using Windows.Graphics.Imaging;
-using Windows.Media.Ocr;
-
 namespace WardogsScanner;
 
-// Each worker owns its OCR engine and a small, short-lived cache of HUD rows.
-// Compare glyph strokes across the full label AND amount so stacked, changing
-// or newly prefixed notifications still reach OCR.
-internal sealed class HudReader(OcrEngine engine)
+internal sealed class HudReader
 {
     private const int W = Scanner.Width, H = Scanner.Height;
-    private const int Band = 48, Words = 6, Rows = 11;
-    private sealed record Cached(ulong[] Bits, Reading Read, double Time);
-    private readonly List<Cached> cache = [];
-    private readonly byte[] atlas = new byte[W * Band * 20];
+    // Reward row centers in the 2x OCR crop. Ignore scenery between HUD slots.
+    private const double FirstRow = 26, RowSpacing = 41.8;
+    private readonly EnglishOcr ocr = new();
+    private const int RowHeight = 48;
+    private readonly byte[] row = new byte[W * RowHeight];
 
     private static List<int> Centers(byte[] image)
     {
@@ -44,31 +37,20 @@ internal sealed class HudReader(OcrEngine engine)
         return centers;
     }
 
-    private static ulong[] Strokes(byte[] image, int center)
+    private async Task<Reading?> ReadFaintRow(byte[] pixels, int center)
     {
-        var bits = new ulong[Rows * Words];
-        for (int y = 0; y < Rows; y++)
+        // Remove the scenery behind faint letters and leave padding for OCR.
+        for (int dy = -13; dy <= 13; dy++)
         {
-            int start = (center - Rows / 2 + y) * 2 * W + 4;
-            for (int x = 0; x < 64 * Words; x++)
+            int src = (center + dy) * W, dest = (RowHeight / 2 + dy) * W;
+            for (int x = 4; x < W - 72; x++)
             {
-                int at = start + 2 * x;
-                if (image[at] > 130 && image[at] - Math.Min(image[at - 4], image[at + 4]) > 40)
-                    bits[y * Words + x / 64] |= 1UL << (x % 64);
+                int background = Math.Min(pixels[(center - 14) * W + x], pixels[(center + 14) * W + x]);
+                row[dest + x] = (byte)Math.Clamp(3 * (pixels[src + x] - background), 0, 255);
             }
         }
-        return bits;
-    }
-
-    private static bool Same(ulong[] a, ulong[] b)
-    {
-        int changes = 0, ink = 0;
-        for (int i = 0; i < a.Length; i++)
-        {
-            changes += BitOperations.PopCount(a[i] ^ b[i]);
-            ink += BitOperations.PopCount(a[i] | b[i]);
-        }
-        return ink >= 70 && changes * 14 <= ink;
+        var retry = Labels.Read(await ocr.Read(row, W, RowHeight));
+        return retry.FirstOrDefault(r => r.Known) is { } hit ? hit with { Y = center, FromRetry = true } : null;
     }
 
     private static bool PayoutFlash(byte[] pixels, double center)
@@ -90,60 +72,20 @@ internal sealed class HudReader(OcrEngine engine)
     }
     public async Task<List<Reading>> Read(byte[] pixels, double time, Action<double, string>? trace)
     {
-        cache.RemoveAll(c => time - c.Time > 2);
-        var hits = new List<Reading>();
-        var novel = new List<(int Center, ulong[] Bits)>();
-        foreach (int center in Centers(pixels))
-        {
-            var bits = Strokes(pixels, center);
-            var match = cache.FindLast(c => Same(c.Bits, bits));
-            if (match != null) hits.Add(match.Read with { Y = center * 2 });
-            else novel.Add((center, bits));
-        }
-        if (novel.Count == 0) return hits.Select(h => h with { Flash = PayoutFlash(pixels, h.Y) }).OrderBy(h => h.Y).ToList();
-        int bottom = Math.Min(H, novel.Max(n => n.Center) * 2 + 45);
-        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(0, bottom * W), BitmapPixelFormat.Gray8, W, bottom);
-        var result = await engine.RecognizeAsync(bitmap);
-
-        trace?.Invoke(time, "OCR " + string.Join(" | ", result.Lines.Select(x => x.Text)));
+        var centers = Centers(pixels);
+        if (centers.Count == 0) return [];
+        int bottom = Math.Min(H, centers[^1] * 2 + 45);
+        var result = await ocr.Read(pixels, W, bottom);
+        trace?.Invoke(time, "OCR " + string.Join(" | ", result.Lines.Select(line => line.Text)));
         var primary = Labels.Read(result);
-        foreach (var hit in hits)
-            if (!primary.Any(r => Math.Abs(r.Y - hit.Y) < 15)) primary.Add(hit);
-        var retry = new List<int>();
-        foreach (var (center, bits) in novel)
+        foreach (int center in centers)
         {
-            var placed = primary.Find(r => Math.Abs(r.Y - center * 2) < 15);
-            if (placed is { Known: true } && placed.Reward.Length > 0) cache.Add(new(bits, placed, time));
-            else if (placed == null && Math.Abs(Math.IEEERemainder(center - 13, 20.9)) < 3.5)
-                retry.Add(center);
+            int y = center * 2;
+            if (Math.Abs(Math.IEEERemainder(y - FirstRow, RowSpacing)) >= 7 || primary.Any(r => Math.Abs(r.Y - y) < 16)) continue;
+            if (await ReadFaintRow(pixels, y) is { } hit) primary.Add(hit);
         }
-        if (retry.Count > 0)
-        {
-            // A second polarity/contrast pass is restricted to unread notification slots.
-            int height = retry.Count * Band;
-            Array.Clear(atlas, 0, height * W);
-            for (int i = 0; i < retry.Count; i++)
-            {
-                int center = retry[i] * 2;
-                for (int dy = -13; dy <= 13; dy++)
-                {
-                    int src = (center + dy) * W, dest = (i * Band + Band / 2 + dy) * W;
-                    for (int x = 4; x < W - 72; x++)
-                    {
-                        int bg = Math.Min(pixels[(center - 14) * W + x], pixels[(center + 14) * W + x]);
-                        atlas[dest + x] = (byte)Math.Clamp((pixels[src + x] - bg) * 3, 0, 255);
-                    }
-                }
-            }
-            using var enhanced = SoftwareBitmap.CreateCopyFromBuffer(atlas.AsBuffer(0, height * W), BitmapPixelFormat.Gray8, W, height);
-            foreach (var r in Labels.Read(await engine.RecognizeAsync(enhanced)))
-            {
-                int slot = Math.Clamp((int)(r.Y / Band), 0, retry.Count - 1);
-                double y = retry[slot] * 2;
-                if (r.Known && !primary.Any(p => Math.Abs(p.Y - y) < 16)) primary.Add(r with { Y = y });
-            }
-        }
-        trace?.Invoke(time, string.Join(" | ", primary.Select(r => $"{r.Raw} [y={r.Y} flash={PayoutFlash(pixels, r.Y)}]")));
-        return primary.Select(h => h with { Flash = PayoutFlash(pixels, h.Y) }).OrderBy(h => h.Y).ToList();
+        var readings = primary.Select(r => r with { Flash = PayoutFlash(pixels, r.Y) }).OrderBy(r => r.Y).ToList();
+        trace?.Invoke(time, string.Join(" | ", readings.Select(r => $"{r.Raw} [y={r.Y} flash={r.Flash}]")));
+        return readings;
     }
 }

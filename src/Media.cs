@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace WardogsScanner;
 
-internal record Video(string Path, int Width, int Height, double Duration, string PixelFormat, string Codec);
+internal record Video(string Path, int Width, int Height, double Duration, string PixelFormat);
 internal static class Media
 {
     public static string Number(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
@@ -51,7 +51,7 @@ internal static class Media
     public static async Task<Video> Probe(string path, CancellationToken token)
     {
         string json = await Run("ffprobe", ["-v","error","-select_streams","v:0","-show_entries",
-            "stream=width,height,duration,pix_fmt,codec_name:format=duration","-of","json",path], token);
+            "stream=width,height,duration,pix_fmt:format=duration","-of","json",path], token);
         using var doc = JsonDocument.Parse(json);
         var streams = doc.RootElement.GetProperty("streams");
         if (streams.GetArrayLength() == 0) throw new InvalidDataException("No video stream in " + path);
@@ -62,6 +62,6 @@ internal static class Media
         if (duration <= 0) duration = Seconds(doc.RootElement.GetProperty("format"));
         if (duration <= 0 || !double.IsFinite(duration)) throw new InvalidDataException("Unknown recording length.");
         return new(path, s.GetProperty("width").GetInt32(), s.GetProperty("height").GetInt32(), duration,
-            s.GetProperty("pix_fmt").GetString() ?? "", s.GetProperty("codec_name").GetString() ?? "");
+            s.GetProperty("pix_fmt").GetString() ?? "");
     }
 }
