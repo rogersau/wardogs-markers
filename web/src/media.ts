@@ -40,9 +40,9 @@ export async function clip(
       trim: { start: start + origin, end: end + origin },
       tracks: 'all',
       showWarnings: false,
-      // Allow one audio packet of padding, but keep long video GOPs from
-      // pulling seconds of unrelated footage into an exported highlight.
-      copy: { mode: 'preferred', boundaryTolerance: 0.05 },
+      // Allow compressed audio its decoder pre-roll while keeping audio/video
+      // in sync. A video keyframe farther away triggers an accurate video trim.
+      copy: { mode: 'preferred', boundaryTolerance: 0.25, shiftTolerance: 0.25 },
     })
     signal.throwIfAborted()
     if (

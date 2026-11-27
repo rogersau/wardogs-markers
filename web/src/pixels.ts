@@ -79,8 +79,20 @@ export function contrastFeed(gray: Uint8Array, image: ImageData) {
   for (let row = 0; ; row++) {
     const center = Math.round((hud.firstRow + row * hud.rowSpacing) * hud.zoom)
     if (center + 14 >= height) break
+    // Sample the backdrop between rows. On moving scenery, interpolate the
+    // background under the text. A flat HUD needs less subtraction for faint ink.
+    let low = 255,
+      high = 0
+    for (let x = 8; x < width - 72; x += 16) {
+      const value = gray[(center - 14) * width + x]
+      low = Math.min(low, value)
+      high = Math.max(high, value)
+    }
+    const textured = high - low > 32
     for (let x = 4; x < width - 72; x++) {
-      const background = Math.min(gray[(center - 14) * width + x], gray[(center + 14) * width + x])
+      const above = gray[(center - 14) * width + x],
+        below = gray[(center + 14) * width + x]
+      const background = textured ? (above + below) >> 1 : Math.min(above, below)
       for (let y = center - 13; y <= center + 13; y++) {
         const at = y * width + x
         const ink = Math.max(0, Math.min(255, (gray[at] - background - 10) * 3))

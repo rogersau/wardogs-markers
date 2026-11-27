@@ -26,7 +26,10 @@ describe('reward feed', () => {
         })
       }
     expect(parseEvent('HEADSH0T KILL +225 XP')?.label).toBe('HEADSHOT KILL')
-    expect(parseEvent('SHUTDOWN KILL +$S8,250')).toMatchObject({label:'SHUTDOWN KILL',reward:'$8,250'})
+    expect(parseEvent('SHUTDOWN KILL +$S8,250')).toMatchObject({
+      label: 'SHUTDOWN KILL',
+      reward: '$8,250',
+    })
     expect(parseEvent('HEADSHOT KILL +§7,000')?.reward).toBe('$7,000')
     expect(parseEvent('FIELD TEST AWARD 250 XP')).toMatchObject({ reward: '250XP', known: false })
     expect(parseEvent('random scenery')).toBeNull()
