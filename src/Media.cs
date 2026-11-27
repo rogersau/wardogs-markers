@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal record Video(string Path, int Width, int Height, double Duration, string PixelFormat);
 internal static class Media

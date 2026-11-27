@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal static class Export
 {

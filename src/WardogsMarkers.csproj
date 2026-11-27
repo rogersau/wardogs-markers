@@ -6,7 +6,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>../assets/scanner.ico</ApplicationIcon>
-    <AssemblyName>WardogsScanner</AssemblyName>
+    <AssemblyName>WardogsMarkers</AssemblyName>
+    <AssemblyTitle>Wardogs Markers</AssemblyTitle>
+    <Product>Wardogs Markers</Product>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <ItemGroup>

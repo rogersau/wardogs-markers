@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal sealed record BalancePoint(double Time, long Balance, double LastSeen);
 
@@ -103,7 +103,7 @@ internal static partial class WalletReader
 
     private static Glyph[] Load()
     {
-        using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("WardogsScanner.wallet-glyphs.txt")!;
+        using var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("WardogsMarkers.wallet-glyphs.txt")!;
         using var reader = new StreamReader(resource);
         var glyphs = new List<Glyph>();
         while (reader.ReadLine() is string line)

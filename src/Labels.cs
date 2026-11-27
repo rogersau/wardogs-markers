@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
 using Windows.Media.Ocr;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal record Reading(string Label, string Raw, string Reward, bool Known, double Y, bool Flash = false, bool Exact = true, bool FromRetry = false);
 internal static partial class Labels

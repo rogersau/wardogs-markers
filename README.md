@@ -1,22 +1,25 @@
-# WARDOGS Timeline Scanner
+# Wardogs Markers
 
-Find kills and other events in your WARDOGS recordings, make highlight MP4s, and see how your wallet changed during a session. Everything runs on your PC.
+Find kills in your WARDOGS recordings, cut highlight MP4s, and see how much money you made. Your recordings stay on your device.
 
-## Quick Start
+[Open Wardogs Markers in your browser](https://rogersau.github.io/wardogs-markers/) · [Download the Windows app](https://github.com/rogersau/wardogs-markers/releases/latest/download/WardogsMarkers.exe)
 
-1. [Download WardogsScanner.exe for Windows x64](https://github.com/rogersau/wardogs-timeline-scanner/releases/latest/download/WardogsScanner.exe). You need Windows 10 version 2004 or later, or Windows 11, with English OCR installed under Windows language options.
-2. Open the EXE and drag your recordings into the window. If you downloaded the [portable ZIP](https://github.com/rogersau/wardogs-timeline-scanner/releases/latest/download/WardogsScanner-win-x64.zip), extract it first.
-3. Click **Scan recordings**. The grouped timeline starts with kills. Open **Event types** to include assists, objectives, medical events, and more.
-4. Export the selected events as a CSV, editor markers (SRT), or a highlight MP4. Open **Session money…** for the balance chart and money CSV. **Import Steam events…** adds markers from a matching Steam recording timeline.
+## Quick start
 
-## How It Works
+1. Open the web app in a recent desktop Chrome or Edge browser, or run the portable Windows EXE. The EXE needs 64-bit Windows 10 (version 2004 or later) or Windows 11 with English OCR installed under language options.
+2. Drop your recordings into the window. The browser starts scanning immediately. On Windows, click **Scan recordings**.
+3. The timeline starts with kills. Open **Event types** to include assists, objectives, medical events, or individual rewards. Tick the events you want to keep.
+4. Download a CSV, editor markers (SRT), or highlight MP4s. **Session money** shows your opening and closing balance and lets you export the changes. The Windows app can also import a Steam recording timeline.
 
-The scanner reads the English reward feed and wallet in the upper-right corner. Adaptive mode uses CPU decoding and checks three frames per second, with extra samples during scene changes. Fast and Detailed modes are also available. Hidden or unreadable HUD text can leave gaps. Each highlight starts 10 seconds before the event and ends 5 seconds after it. Nearby clips are joined.
+## How it works
 
-The portable EXE includes .NET, FFmpeg and FFprobe. Its first launch unpacks them into your Windows user temp folder. For batch scans, run `./WardogsScanner.exe --help | Out-Host` in PowerShell.
+The browser reads MP4, MKV, MOV, and WebM files from disk as needed. It samples the English reward feed and wallet three times a second, skips unchanged strips, and reads changed text locally. The first scan that needs OCR downloads the English reader from this site. A hidden HUD or a reward visible for less than one sample can leave gaps.
 
-## Building From Source
+Highlights include 10 seconds before the first sighting and 5 seconds after the last. Nearby selections are joined. The browser makes a downloadable MP4 for each separate window and copies the original audio when possible. Codec support depends on your browser and hardware, particularly for HEVC. The Windows download includes FFmpeg, FFprobe and .NET and can handle recordings your browser cannot decode.
 
-On Windows x64, install PowerShell 7 and the .NET 10 SDK. Run `./build.ps1` to download the checksum-verified FFmpeg 7.1.1 essentials tools and build `dist/portable/WardogsScanner.exe`. Run `dotnet test` with English OCR enabled and FFmpeg and FFprobe on PATH to test event detection, highlights, markers, Steam events and wallet changes.
+## Building from source
 
-If the HUD moves, start with the 1080p crop sizes in `src/Scanner.cs` and the wallet bounds in `src/WalletReader.cs`. Reward names are in `src/events.txt`. [Game data used for the event list](https://github.com/Kiyogitpy/wardogs-data-docs/tree/9161d7813b5e00c142e0ced917aaeb48aa164222/data/Wardogs)
+- **Windows** · With PowerShell 7 and the .NET 10 SDK, run `./build.ps1`. It verifies the FFmpeg 7.1.1 essentials download and writes `dist/portable/WardogsMarkers.exe`. Run `dotnet test` with English OCR enabled and FFmpeg and FFprobe on PATH.
+- **Web** · With Node.js 22.12+ and npm, run `cd web`, then `npm ci`. Use `npm run dev` for local development. Run `npm run typecheck`, `npm test`, and `npm run build` for the static site in `web/dist/`. Pushes to `main` deploy it to GitHub Pages.
+
+Both apps use the reward list in `src/events.txt` and wallet templates in `src/wallet-glyphs.txt`. If the HUD moves, update the 1080p bounds in `src/Scanner.cs`, `src/WalletReader.cs`, and `web/src/wallet.ts`. [WARDOGS event data](https://github.com/Kiyogitpy/wardogs-data-docs/tree/9161d7813b5e00c142e0ced917aaeb48aa164222/data/Wardogs)

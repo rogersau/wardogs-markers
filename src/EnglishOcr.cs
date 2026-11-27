@@ -3,7 +3,7 @@ using Windows.Globalization;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal sealed class EnglishOcr
 {

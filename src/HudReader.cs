@@ -1,4 +1,4 @@
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal sealed class HudReader
 {

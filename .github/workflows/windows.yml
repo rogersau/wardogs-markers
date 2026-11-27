@@ -28,7 +28,7 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
           $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = "$env:RUNNER_TEMP/standalone-check"
-          $check = & ./dist/portable/WardogsScanner.exe --check | Out-String
+          $check = & ./dist/portable/WardogsMarkers.exe --check | Out-String
           $check | Write-Host
           if ($LASTEXITCODE) { throw 'Bundled tools or Windows English OCR unavailable' }
           if ($check -notmatch 'ffmpeg version 7\.1\.1-essentials_build' -or $check -notmatch 'ffprobe version 7\.1\.1-essentials_build') { throw 'Unexpected media tools in the package' }
@@ -37,19 +37,19 @@ jobs:
       - name: Test the catalogue, clips and wallet
         shell: pwsh
         run: |
-          $app = (Resolve-Path dist/portable/WardogsScanner.exe).Path
+          $app = (Resolve-Path dist/portable/WardogsMarkers.exe).Path
           dotnet test -c Release "-p:ScannerUnderTest=$app"
       - name: Generate download checksum
         shell: pwsh
         run: |
-          Get-FileHash dist/portable/WardogsScanner.exe,dist/portable/WardogsScanner-win-x64.zip |
+          Get-FileHash dist/portable/WardogsMarkers.exe,dist/portable/WardogsMarkers-win-x64.zip |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Encoding ascii dist/portable/SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: WardogsScanner-win-x64
+          name: WardogsMarkers-win-x64
           path: |
-            dist/portable/WardogsScanner-win-x64.zip
+            dist/portable/WardogsMarkers-win-x64.zip
             dist/portable/SHA256SUMS.txt
           compression-level: 0
           if-no-files-found: error
@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: WardogsScanner-win-x64
+          name: WardogsMarkers-win-x64
           path: release
       - name: Publish the verified executable
         working-directory: release
@@ -72,6 +72,6 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          unzip -q WardogsScanner-win-x64.zip WardogsScanner.exe
+          unzip -q WardogsMarkers-win-x64.zip WardogsMarkers.exe
           sha256sum -c SHA256SUMS.txt
-          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "WARDOGS Timeline Scanner $TAG" --notes "Download WardogsScanner.exe and open it on Windows x64, or extract the same EXE from the smaller ZIP. Requires Windows 10 (2004+) or Windows 11 with English OCR." WardogsScanner.exe WardogsScanner-win-x64.zip SHA256SUMS.txt
+          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "Wardogs Markers $TAG" --notes "Download WardogsMarkers.exe and open it on Windows x64, or extract the same EXE from the smaller ZIP. Requires Windows 10 (2004+) or Windows 11 with English OCR." WardogsMarkers.exe WardogsMarkers-win-x64.zip SHA256SUMS.txt

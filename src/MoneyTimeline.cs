@@ -1,7 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Globalization;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal sealed class MoneyTimeline : Form
 {

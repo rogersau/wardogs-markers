@@ -2,3 +2,6 @@ bin/
 obj/
 dist/
 TestResults/
+node_modules/
+web/public/ocr/
+web/.vite/

@@ -1,4 +1,4 @@
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal sealed class MainForm : Form
 {
@@ -18,7 +18,7 @@ internal sealed class MainForm : Form
 
     public MainForm(string[] args)
     {
-        Text = "WARDOGS Timeline Scanner";
+        Text = "Wardogs Markers";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
         Size = new(1100, 780);

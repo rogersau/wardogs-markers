@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101516" />
+    <title>Wardogs Markers</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header>
+      <div class="wrap mast">
+        <span class="brand"
+          ><span class="brandmark" aria-hidden="true">Ⅲ</span> Wardogs Markers</span
+        ><a
+          href="https://github.com/rogersau/wardogs-markers/releases/latest/download/WardogsMarkers.exe"
+          >Windows app ↗</a
+        >
+      </div>
+    </header>
+    <main class="wrap">
+      <h1>Wardogs Markers</h1>
+      <p class="privacy"><i></i>100% local in your browser. Your recordings are never uploaded.</p>
+      <section id="drop" aria-label="Import recordings">
+        <div class="dropicon" aria-hidden="true">⇩</div>
+        <div>
+          <h2>Drop your recordings here</h2>
+          <p>MP4, MKV, MOV or WebM</p>
+        </div>
+        <label class="primary picker"
+          >Choose files<input id="files" type="file" accept=".mp4,.mkv,.mov,.webm,.m4v" multiple
+        /></label>
+      </section>
+      <div id="activity" hidden>
+        <div class="spread">
+          <span id="status" role="status"></span><button id="cancel">Cancel</button>
+        </div>
+        <progress id="progress" max="1" value="0"></progress>
+      </div>
+      <div id="messages" role="alert"></div>
+      <div class="record">
+        <label for="recording">Recording</label
+        ><select id="recording" disabled>
+          <option>Choose a recording to start</option>
+        </select>
+      </div>
+      <section class="panel">
+        <div class="sectionhead">
+          <div>
+            <h2>Event timeline</h2>
+            <span id="count" class="meta">0 events</span>
+          </div>
+          <details id="filter">
+            <summary>Event types</summary>
+            <div id="filters"></div>
+          </details>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>
+                  <input id="select-all" type="checkbox" aria-label="Select all visible events" />
+                </th>
+                <th>Time</th>
+                <th>Event</th>
+                <th>Cash</th>
+                <th>XP</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="empty" class="empty">Your detected events will appear here.</p>
+        <div class="actions">
+          <span id="selected">0 selected</span><button id="csv" disabled>CSV</button
+          ><button id="srt" disabled>Editor markers</button
+          ><button id="clips" class="primary" disabled>Export MP4 clips</button>
+        </div>
+        <div id="downloads"></div>
+      </section>
+      <section class="panel">
+        <div class="sectionhead">
+          <h2>Session money</h2>
+          <button id="money-csv" disabled>Money CSV</button>
+        </div>
+        <p id="money-summary" class="meta">No wallet readings yet.</p>
+        <canvas id="chart" aria-label="Wallet balance over recording time" hidden></canvas>
+        <div id="scrubber" hidden>
+          <label for="point" id="point-label">Balance</label
+          ><input id="point" type="range" min="0" step="1" value="0" />
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

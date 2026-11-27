@@ -6,7 +6,7 @@ $repo=Split-Path $PSScriptRoot
 if (!$Scanner) {
     dotnet build "$repo/src" -c Release
     if ($LASTEXITCODE) {throw 'Build failed'}
-    $Scanner=(Resolve-Path "$repo/src/bin/Release/net*/WardogsScanner.dll").Path
+    $Scanner=(Resolve-Path "$repo/src/bin/Release/net*/WardogsMarkers.dll").Path
 }
 Add-Type -AssemblyName System.Drawing
 $out=New-Item -Type Directory (Join-Path ([IO.Path]::GetTempPath()) ("WardogsMoney-"+[guid]::NewGuid().ToString('N')))

@@ -1,6 +1,6 @@
 using System.Reflection;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal static class Catalogue
 {
@@ -9,7 +9,7 @@ internal static class Catalogue
     public static readonly string[] OcrLabels;
     static Catalogue()
     {
-        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("WardogsScanner.events.txt")!;
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("WardogsMarkers.events.txt")!;
         using var reader = new StreamReader(stream);
         var groups = new List<string>();
         string group = "Other";

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$project = Join-Path $PSScriptRoot 'src/WardogsScanner.csproj'
+$project = Join-Path $PSScriptRoot 'src/WardogsMarkers.csproj'
 $output = Join-Path $PSScriptRoot 'dist/portable'
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('wardogs-bundle-' + [guid]::NewGuid().ToString('N')))
 try {
@@ -21,7 +21,7 @@ try {
         Copy-Item -LiteralPath "$upstream/$file" -Destination "$notices/FFmpeg-$file"
     }
     $assets = Get-Content "$PSScriptRoot/src/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
-    $deps = Get-Content (Resolve-Path "$PSScriptRoot/src/bin/Release/net*/win-x64/WardogsScanner.deps.json") -Raw | ConvertFrom-Json -AsHashtable
+    $deps = Get-Content (Resolve-Path "$PSScriptRoot/src/bin/Release/net*/win-x64/WardogsMarkers.deps.json") -Raw | ConvertFrom-Json -AsHashtable
     foreach ($key in $deps.libraries.Keys.Where({ $_.StartsWith('runtimepack.') })) {
         $package = $key.Substring('runtimepack.'.Length).ToLowerInvariant()
         foreach ($root in $assets.packageFolders.Keys) {
@@ -35,9 +35,9 @@ try {
     }
     dotnet publish $project -c Release -r win-x64 --self-contained true --no-restore -o $output "-p:BundleSupportDir=$($stage.FullName)" -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false
     if ($LASTEXITCODE) { throw 'Publish failed' }
-    $zip = Join-Path $output 'WardogsScanner-win-x64.zip'
-    Compress-Archive -LiteralPath "$output/WardogsScanner.exe" -DestinationPath $zip -CompressionLevel Optimal -Force
-    Get-Item "$output/WardogsScanner.exe",$zip | Select-Object FullName,Length
+    $zip = Join-Path $output 'WardogsMarkers-win-x64.zip'
+    Compress-Archive -LiteralPath "$output/WardogsMarkers.exe" -DestinationPath $zip -CompressionLevel Optimal -Force
+    Get-Item "$output/WardogsMarkers.exe",$zip | Select-Object FullName,Length
 } finally {
     $path = [IO.Path]::GetFullPath($work.FullName)
     if ((Split-Path $path -Parent) -eq [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') -and $work.Name -match '^wardogs-bundle-[0-9a-f]{32}$') {

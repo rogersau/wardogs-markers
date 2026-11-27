@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal static class Program
 {
@@ -39,8 +39,8 @@ internal static class Program
         {
             if (args[0] == "--help")
             {
-                Console.WriteLine("WardogsScanner --check  (check video tools and Windows English OCR)");
-                Console.WriteLine("WardogsScanner --scan [--fps 1..8] [--device auto|cpu|d3d11] [--highlights] [--all-events | --group NAME | --event LABEL] [--trace] [--steam TIMELINE.json --offset SECONDS] --out DIRECTORY VIDEO...");
+                Console.WriteLine("WardogsMarkers --check  (check video tools and Windows English OCR)");
+                Console.WriteLine("WardogsMarkers --scan [--fps 1..8] [--device auto|cpu|d3d11] [--highlights] [--all-events | --group NAME | --event LABEL] [--trace] [--steam TIMELINE.json --offset SECONDS] --out DIRECTORY VIDEO...");
                 return 0;
             }
             if (args[0] == "--check")

@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest'
+import { EventTracker, groupOf, groups, parseEvent, Selection, type Marker } from '../src/events'
+import { MoneyTimeline, menuWallet, readWallet, parseBalance, hud } from '../src/wallet'
+import templates from '../../src/wallet-glyphs.txt?raw'
+import { csv, markers, clipWindows, moneyCsv, stamp } from '../src/exports'
+import { changed, hasText } from '../src/pixels'
+
+it('skips unchanged crops and detects a small change confined to one HUD row', () => {
+  const before = new Uint8Array(240 * 60).fill(40),
+    after = before.slice()
+  expect(changed(before, undefined, 240)).toBe(true)
+  expect(changed(after, before, 240)).toBe(false)
+  after.fill(220, 240 * 24 + 144, 240 * 24 + 156)
+  expect(changed(after, before, 240)).toBe(true)
+  expect(hasText(before, 240, 60)).toBe(false)
+})
+
+describe('reward feed', () => {
+  it('parses every shared catalogue entry with spaced cash', () => {
+    for (const labels of groups.values())
+      for (const label of labels) {
+        expect(parseEvent(label + ' +$1, 500')).toMatchObject({
+          label,
+          reward: '$1,500',
+          known: true,
+        })
+      }
+    expect(parseEvent('HEADSH0T KILL +225 XP')?.label).toBe('HEADSHOT KILL')
+    expect(parseEvent('SHUTDOWN KILL +$S8,250')).toMatchObject({label:'SHUTDOWN KILL',reward:'$8,250'})
+    expect(parseEvent('HEADSHOT KILL +§7,000')?.reward).toBe('$7,000')
+    expect(parseEvent('FIELD TEST AWARD 250 XP')).toMatchObject({ reward: '250XP', known: false })
+    expect(parseEvent('random scenery')).toBeNull()
+  })
+  it('defaults to kills and supports per-group overrides', () => {
+    const s = new Selection()
+    expect(s.includes('KILL')).toBe(true)
+    expect(s.includes('KILL ASSIST')).toBe(false)
+    expect(s.includes('Double Kill')).toBe(true)
+    expect(groupOf('Killed by')).toBe('Combat')
+    s.type('KILL ASSIST', true)
+    expect(s.includes('KILL ASSIST')).toBe(true)
+    s.group(groupOf('KILL ASSIST'), false)
+    expect(s.includes('KILL ASSIST')).toBe(false)
+    s.group('Other', true)
+    expect(s.includes('NEW AWARD')).toBe(true)
+  })
+  it('tracks concurrent rows, payout changes and gaps', () => {
+    const t = new EventTracker()
+    for (let i = 0; i < 3; i++)
+      t.add(i / 3, [parseEvent('KILL 250XP', 20)!, parseEvent('KILL 200XP', 64)!])
+    for (let i = 3; i < 5; i++) t.add(i / 3, [parseEvent('KILL +$1,500', 20)!])
+    t.add(6, [parseEvent('KILL +$300', 20)!])
+    const result = t.finish()
+    expect(result.map((r) => [r.start, r.samples, r.xp, r.cash])).toEqual([
+      [0, 3, '250XP', ''],
+      [0, 3, '200XP', ''],
+      [1, 2, '', '$1,500'],
+      [6, 1, '', '$300'],
+    ])
+  })
+})
+
+describe('wallet', () => {
+  // Render the original stroke templates back into a normalized 1080p HUD.
+  function draw(value: string) {
+    const gray = new Uint8Array(hud.walletWidth * 56).fill(24),
+      offset = hud.walletWidth - hud.gameWidth
+    let right = hud.gameWidth - 30
+    for (const ch of [...value].reverse()) {
+      const fields = templates
+        .split(/\r?\n/)
+        .find((l) => l.startsWith(ch + ' '))!
+        .split(' ')
+      const w = Number(fields[1]),
+        ink = fields.slice(2).join(''),
+        left = right - w + 1
+      for (let y = 0; y < 19; y++)
+        for (let x = 0; x < w; x++)
+          gray[(26 + y) * hud.walletWidth + offset + left + x] =
+            24 + 14 * parseInt(ink[y * 8 + Math.floor(((x + 0.5) * 8) / w)], 16)
+      right = left - 3
+    }
+    return gray
+  }
+  it('matches actual glyph shapes, including zero and comma groups', () => {
+    expect(readWallet(draw('$0'))).toBe(0)
+    expect(readWallet(draw('$325,843'))).toBe(325843)
+    expect(readWallet(new Uint8Array(350 * 56))).toBeNull()
+    expect(parseBalance('−$1,234')).toBe(-1234)
+    expect(parseBalance('$12,34')).toBeNull()
+  })
+  it('isolates wallet from the menu token box', () => {
+    const gray = new Uint8Array(350 * 56)
+    for (const x of [110, 210, 219, 301]) for (let y = 14; y < 49; y++) gray[y * 350 + x] = 185
+    expect(menuWallet(gray)).toEqual({ x: 112, width: 97 })
+  })
+  it('confirms repeated values, ignores noise and preserves chart gaps', () => {
+    const m = new MoneyTimeline()
+    for (const [t, n] of [
+      [0, 500],
+      [0.3, 500],
+      [0.6, 9],
+      [1, 500],
+      [1.3, 500],
+      [7, 500],
+      [7.3, 500],
+      [8, 0],
+      [8.3, 0],
+    ])
+      m.add(t, n)
+    expect(m.points).toEqual([
+      { time: 0, balance: 500, lastSeen: 1.3 },
+      { time: 7, balance: 500, lastSeen: 7.3 },
+      { time: 8, balance: 0, lastSeen: 8.3 },
+    ])
+    expect(moneyCsv('A', m.points)).toContain('00:00:08.300,0,-500,-500')
+  })
+})
+describe('editor exports', () => {
+  const marker: Marker = {
+    start: 8,
+    end: 10,
+    label: 'KILL',
+    raw: 'KILL +$300',
+    cash: '$300',
+    xp: '',
+    known: true,
+    samples: 4,
+  }
+  it('quotes filenames and carries the same CSV fields', () => {
+    expect(csv('a,"b".mov', [marker])).toContain(
+      '"a,""b"".mov","8","10","00:00:08.000","00:00:10.000","KILL","$300","","KILL +$300","True","4","HUD"',
+    )
+  })
+  it('bounds marker times, merges nearby clips and keeps separate windows', () => {
+    expect(stamp(3599.9998)).toBe('01:00:00.000')
+    expect(markers('x', [marker], 13)).toContain(
+      '00:00:00,000 --> 00:00:13,000\nKILL | Original time 00:00:08.000',
+    )
+    expect(
+      clipWindows(
+        [marker, { ...marker, start: 25, end: 26 }, { ...marker, start: 43, end: 45 }],
+        48,
+      ),
+    ).toEqual([
+      { start: 0, end: 31 },
+      { start: 33, end: 48 },
+    ])
+  })
+})

@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 
-namespace WardogsScanner;
+namespace WardogsMarkers;
 
 internal record ScanResult(Video Video, List<HudEvent> Events, double Wall, int Frames, string Decoder)
 {
