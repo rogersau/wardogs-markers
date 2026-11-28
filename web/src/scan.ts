@@ -1,10 +1,11 @@
 import { VideoSampleSink } from 'mediabunny'
+import { simd } from 'wasm-feature-detect'
 import { createWorker, OEM, PSM, type Worker, type Word } from 'tesseract.js'
 import { openVideo } from './media'
 import { EventTracker, parseEvent, type Reading } from './events'
 import { hud, menuWallet, readWallet, parseBalance, MoneyTimeline } from './wallet'
 
-import { surface, changed, hasText, contrastFeed, payoutFlash } from './pixels'
+import { surface, changed, hasText, rewardStrip, payoutFlash, walletImage } from './pixels'
 
 function eventRows(words: Word[], gray: Uint8Array, w: number, h: number) {
   const center = (word: Word) => (word.bbox.y0 + word.bbox.y1) / 2
@@ -22,15 +23,18 @@ function eventRows(words: Word[], gray: Uint8Array, w: number, h: number) {
     if (row.at(-1)!.bbox.x1 < w - 220) continue
     let start = 0
     for (let j = 1; j < row.length; j++) if (row[j].bbox.x0 - row[j - 1].bbox.x1 > 55) start = j
+    const y = center(row[start])
+    const flash = payoutFlash(gray, w, h, y)
     const r = parseEvent(
       row
         .slice(start)
         .map((word) => word.text)
         .join(' '),
-      center(row[start]),
+      y,
+      flash,
     )
     if (r) {
-      r.flash = payoutFlash(gray, w, h, r.y)
+      r.flash = flash
       readings.push(r)
     }
   }
@@ -89,7 +93,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
       digits = surface(380, 68)
     const events = new EventTracker(),
       money = new MoneyTimeline()
-    const contrast = feed.ctx.createImageData(feed.canvas.width, feed.canvas.height)
+    const contrast = new Uint8Array(feed.canvas.width * feed.canvas.height)
     let previousFeed: Uint8Array | undefined,
       lastRows: Reading[] = []
     let previousDigits: Uint8Array | undefined,
@@ -97,7 +101,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
       previousBox = ''
     const base = new URL(import.meta.env.BASE_URL + 'ocr/', location.origin).href
     let segmentation: PSM | undefined
-    const recognize = async (canvas: OffscreenCanvas, mode: PSM) => {
+    const recognize = async (image: Blob, mode: PSM) => {
       if (!worker) {
         progress(current, duration, 'Loading English OCR')
         // Model loading errors can arrive through errorHandler before createWorker resolves.
@@ -107,7 +111,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
         })
         const opening = createWorker('eng', OEM.LSTM_ONLY, {
           workerPath: base + 'worker.min.js',
-          corePath: base + 'core.wasm.js',
+          corePath: base + ((await simd()) ? 'core-simd.wasm.js' : 'core.wasm.js'),
           langPath: base,
           workerBlobURL: false,
           errorHandler: failed,
@@ -124,9 +128,8 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
         await abortable(worker.setParameters({ tessedit_pageseg_mode: mode }), signal)
         segmentation = mode
       }
-      const blob = await canvas.convertToBlob()
       signal.throwIfAborted()
-      const { data } = await abortable(worker.recognize(blob, {}, { blocks: true }), signal)
+      const { data } = await abortable(worker.recognize(image, {}, { blocks: true }), signal)
       return data
     }
     // Sample the middle of each third of a second, including a short final interval.
@@ -170,10 +173,9 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
       if (changed(gray, previousFeed, w)) {
         previousFeed = gray
         lastRows = []
-        if (hasText(gray, w, h)) {
-          contrastFeed(gray, contrast)
-          feed.ctx.putImageData(contrast, 0, 0)
-          const data = await recognize(feed.canvas, PSM.SPARSE_TEXT)
+        const strip = rewardStrip(gray, w, contrast)
+        if (strip) {
+          const data = await recognize(strip, PSM.SPARSE_TEXT)
           const words = (data.blocks ?? []).flatMap((b) =>
             b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
           )
@@ -199,7 +201,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
           previousBox = box
           previousAmount = null
           if (hasText(mask, 380, 68, 4, 3)) {
-            const data = await recognize(digits.canvas, PSM.SINGLE_LINE)
+            const data = await recognize(walletImage(digits.ctx), PSM.SINGLE_LINE)
             const words = (data.blocks ?? []).flatMap((b) =>
               b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
             )

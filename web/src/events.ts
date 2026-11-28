@@ -76,9 +76,12 @@ function distance(a: string, b: string) {
   }
   return row[b.length]
 }
-export function parseEvent(raw: string, y = 0): Reading | null {
+export function parseEvent(raw: string, y = 0, flash = false): Reading | null {
   // A flashing currency sign can be read twice or as a section sign.
-  const line = raw.replace(/[$§][S§$]+(?=\s*\d)|§(?=\s*\d)/g, '$')
+  let line = raw.replace(/[$§][S§$]+(?=\s*\d)|§(?=\s*\d)/g, '$')
+  // The white cash box can hide the currency sign. Require the visible plus
+  // and the game's thousands grouping before restoring it.
+  if (flash) line = line.replace(/\+\s*(\d{1,3}(?:,\d{3})*)(?=\s*\|?\s*$)/, '+$$$1')
   const match =
     /(?:[+−–-]?\s*\$\s*\d+(?:\s*[,.]\s*\d+)*(?![\d,.])|[+−–-]?\s*\d[\d,.]*\s*X\s*P)\b/i.exec(line)
   let text = (match ? line.slice(0, match.index) : line)
@@ -115,6 +118,13 @@ export function parseEvent(raw: string, y = 0): Reading | null {
     .replace(/[−–]/g, '-')
     .replace(/^\+/, '')
     .toUpperCase()
+  // A malformed thousands separator must not turn "$2;600" into a $2 marker.
+  if (
+    reward.includes('$') &&
+    match &&
+    /^\s*[:;]\s*\d/.test(line.slice(match.index + match[0].length))
+  )
+    reward = ''
   if (reward.includes('$'))
     reward = /^-?\$\d+(?:[.,]\d{3})*(?:\.\d{2})?$/.test(reward)
       ? reward.replace(/\.(?=\d{3}\b)/g, ',')

@@ -3,7 +3,30 @@ import { EventTracker, groupOf, groups, parseEvent, Selection, type Marker } fro
 import { MoneyTimeline, menuWallet, readWallet, parseBalance, hud } from '../src/wallet'
 import templates from '../../src/wallet-glyphs.txt?raw'
 import { csv, markers, clipWindows, moneyCsv, stamp } from '../src/exports'
-import { changed, hasText } from '../src/pixels'
+import { changed, hasText, rewardStrip } from '../src/pixels'
+
+it('skips flat rewards and keeps the coordinates of a lower text row in the OCR crop', async () => {
+  const width = 840,
+    height = 352
+  const gray = new Uint8Array(width * height).fill(32)
+  const out = new Uint8Array(width * height)
+  expect(rewardStrip(gray, width, out)).toBeNull()
+  const center = Math.round((hud.firstRow + 2 * hud.rowSpacing) * hud.zoom)
+  for (let y = center - 7; y <= center + 7; y++) {
+    for (let x = 674; x < 730; x += 8) gray.fill(230, y * width + x, y * width + x + 3)
+  }
+  const strip = rewardStrip(gray, width, out)!
+  const header = `P5\n${width} ${center + 20}\n255\n`
+  expect(await strip.slice(0, header.length).text()).toBe(header)
+  expect(strip.size).toBe(header.length + width * (center + 20))
+  expect(out[center * width + 674]).toBe(0)
+  // Payouts flash as dark digits on a white box while the label stays light.
+  for (let y = center - 13; y <= center + 13; y++) gray.fill(250, y * width + 738, y * width + 764)
+  gray[center * width + 746] = 25
+  expect(rewardStrip(gray, width, out)).not.toBeNull()
+  expect(out[center * width + 744]).toBe(255)
+  expect(out[center * width + 746]).toBe(0)
+})
 
 it('skips unchanged crops and detects a small change confined to one HUD row', () => {
   const before = new Uint8Array(240 * 60).fill(40),
@@ -31,6 +54,13 @@ describe('reward feed', () => {
       reward: '$8,250',
     })
     expect(parseEvent('HEADSHOT KILL +§7,000')?.reward).toBe('$7,000')
+    expect(parseEvent('KILL ASSIST | +328 |', 26, true)?.reward).toBe('$328')
+    expect(parseEvent('KILL ASSIST +8328', 26, true)?.reward).not.toBe('$8328')
+    expect(parseEvent('KILL ASSIST +328', 26)?.reward).not.toBe('$328')
+    expect(parseEvent('HEADSHOT KILL +$2;600')).toMatchObject({
+      label: 'HEADSHOT KILL',
+      reward: '',
+    })
     expect(parseEvent('FIELD TEST AWARD 250 XP')).toMatchObject({ reward: '250XP', known: false })
     expect(parseEvent('random scenery')).toBeNull()
   })

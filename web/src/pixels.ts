@@ -12,6 +12,22 @@ export function surface(w: number, h: number) {
   }
   return { canvas, ctx, gray }
 }
+
+// Preserve the wallet's original RGB pixels. Canvas PNG encoding can wait for
+// an idle task in background tabs even when this tiny crop is ready to read.
+export function walletImage(ctx: OffscreenCanvasRenderingContext2D) {
+  const { width, height } = ctx.canvas
+  const rgba = ctx.getImageData(0, 0, width, height).data
+  const rgb = new Uint8Array(width * height * 3)
+  for (let src = 0, dest = 0; src < rgba.length; src += 4) {
+    // Unused space to the right of a narrow menu box is transparent padding.
+    const opaque = rgba[src + 3] !== 0
+    rgb[dest++] = opaque ? rgba[src] : 255
+    rgb[dest++] = opaque ? rgba[src + 1] : 255
+    rgb[dest++] = opaque ? rgba[src + 2] : 255
+  }
+  return new Blob([`P6\n${width} ${height}\n255\n`, rgb])
+}
 // Compare small tiles against the last recognized strip. A single changed
 // reward can occupy less than one percent of the entire crop.
 export function changed(a: Uint8Array, b: Uint8Array | undefined, width: number) {
@@ -72,13 +88,28 @@ export function payoutFlash(gray: Uint8Array, w: number, h: number, center: numb
 }
 // Reward letters occupy fixed rows. Subtract the scenery immediately above
 // and below each row and keep the original coordinates for stacked rewards.
-export function contrastFeed(gray: Uint8Array, image: ImageData) {
-  const { width, height } = image
-  const pixels = new Uint32Array(image.data.buffer)
-  pixels.fill(0xffffffff)
+export function rewardStrip(gray: Uint8Array, width: number, pixels: Uint8Array<ArrayBuffer>) {
+  const height = gray.length / width
+  pixels.fill(255)
+  let bottom = 0
   for (let row = 0; ; row++) {
     const center = Math.round((hud.firstRow + row * hud.rowSpacing) * hud.zoom)
     if (center + 14 >= height) break
+    // Labels and amounts end in the same right-aligned column. Look for
+    // several narrow, bright strokes on at least two lines through the row.
+    let lines = 0
+    for (let y = center - 6; y <= center + 6 && lines < 2; y += 2) {
+      let strokes = 0
+      for (let x = width - 224; x < width - 72; x += 2) {
+        const i = y * width + x
+        if (gray[i] > 115 && gray[i] - Math.max(gray[i - 4], gray[i + 4]) > 24 && ++strokes >= 3) {
+          lines++
+          break
+        }
+      }
+    }
+    if (lines < 2) continue
+    bottom = center + 20
     // Sample the backdrop between rows. On moving scenery, interpolate the
     // background under the text. A flat HUD needs less subtraction for faint ink.
     let low = 255,
@@ -93,11 +124,22 @@ export function contrastFeed(gray: Uint8Array, image: ImageData) {
       const above = gray[(center - 14) * width + x],
         below = gray[(center + 14) * width + x]
       const background = textured ? (above + below) >> 1 : Math.min(above, below)
+      // The initial cash payout uses dark digits on a white rectangle.
+      // Its two pale borders survive even when the scenery outside is dark.
+      const whiteBox =
+        x > width - 210 &&
+        Math.min(gray[(center - 12) * width + x], gray[(center + 11) * width + x]) > 200
       for (let y = center - 13; y <= center + 13; y++) {
         const at = y * width + x
-        const ink = Math.max(0, Math.min(255, (gray[at] - background - 10) * 3))
-        pixels[at] = 0xff000000 | ((255 - ink) * 0x010101)
+        const stroke = whiteBox ? 230 - gray[at] : gray[at] - background - 10
+        const ink = Math.max(0, Math.min(255, stroke * (whiteBox ? 1.3 : 3)))
+        pixels[at] = 255 - ink
       }
     }
   }
+  if (!bottom) return null
+  // Binary PGM is already the grayscale layout OCR needs. Keep the original
+  // row positions and bypass a canvas PNG encode/decode for each changed strip.
+  bottom = Math.min(bottom, height)
+  return new Blob([`P5\n${width} ${bottom}\n255\n`, pixels.subarray(0, width * bottom)])
 }
