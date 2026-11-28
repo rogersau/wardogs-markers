@@ -180,18 +180,35 @@ function observe(a: Track, t: number, r: Reading) {
 export class EventTracker {
   private tracks: Track[] = []
   private active: Track[] = []
+  constructor(private rowStep: number) {}
   add(t: number, rows: Reading[]) {
-    this.active = this.active.filter((a) => t - (a.pending?.time ?? a.marker.end) <= 2.5)
+    this.active = this.active.filter((a) => t - (a.pending?.time ?? a.marker.end) <= 4)
     const available = new Set(this.active)
     for (const r of rows) {
       const rank = (a: Track) =>
         Math.abs(a.y - r.y) -
         (r.reward && [a.marker.cash, a.marker.xp].includes(r.reward) ? 1000 : 0)
       let a = [...available]
-        .filter((a) => a.marker.label === r.label)
+        .filter((a) => {
+          if (a.marker.label !== r.label) return false
+          if (t - (a.pending?.time ?? a.marker.end) <= 2.5) return true
+          // As older rewards expire, a cash notification can move up one row before XP is readable.
+          const rise = a.y - r.y
+          const cashToXp = !a.marker.xp && (a.marker.cash !== '' || Number.isFinite(a.flash))
+          return (
+            !r.flash &&
+            r.reward.endsWith('XP') &&
+            (Math.abs(rise) < 14 || (cashToXp && Math.abs(rise - this.rowStep) < 14)) &&
+            (!a.marker.xp || a.marker.xp === r.reward)
+          )
+        })
         .sort((a, b) => rank(a) - rank(b))[0]
       if (a) available.delete(a)
-      const fresh = a && r.flash && t - a.marker.start > 3.5 && t - a.flash > 2
+      const fresh =
+        a &&
+        r.flash &&
+        ((a.marker.xp && r.reward.includes('$') && t - a.marker.end > 0.5) ||
+          (t - a.marker.start > 3.5 && t - a.flash > 2))
       const changed =
         a && r.reward && a.marker.samples >= 2 && a.marker.xp && r.reward !== a.marker.xp
       if (a && !fresh && changed && !a.pending) {

@@ -78,7 +78,7 @@ describe('reward feed', () => {
     expect(s.includes('NEW AWARD')).toBe(true)
   })
   it('tracks concurrent rows, payout changes and gaps', () => {
-    const t = new EventTracker()
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
     for (let i = 0; i < 3; i++)
       t.add(i / 3, [parseEvent('KILL 250XP', 20)!, parseEvent('KILL 200XP', 64)!])
     for (let i = 3; i < 5; i++) t.add(i / 3, [parseEvent('KILL +$1,500', 20)!])
@@ -89,6 +89,35 @@ describe('reward feed', () => {
       [0, 3, '200XP', ''],
       [1, 2, '', '$1,500'],
       [6, 1, '', '$300'],
+    ])
+  })
+  it('reconnects the XP phase of a kill after missed samples', () => {
+    for (const gap of [2, 8 / 3, 11 / 3]) {
+      const t = new EventTracker(hud.rowSpacing * hud.zoom)
+      t.add(0, [parseEvent('KILL +$2,500', 24)!])
+      t.add(1 / 3, [parseEvent('KILL', 24)!])
+      for (let i = 2; i / 3 < gap + 1 / 3; i++) t.add(i / 3, [])
+      t.add(gap + 1 / 3, [parseEvent('KILL 250XP', 26)!])
+      expect(t.finish()).toMatchObject([{ label: 'KILL', cash: '$2,500', xp: '250XP', samples: 3 }])
+    }
+  })
+  it('tracks the recorded kill as it scrolls up a row during a dropout', () => {
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
+    t.add(5307 + 1 / 6, [{ ...parseEvent('KILL +2/500', 194)!, flash: true }])
+    t.add(5309.5, [parseEvent('KILL', 192.5)!])
+    t.add(5313 + 1 / 6, [parseEvent('KILL 250XP', 152)!])
+    expect(t.finish()).toMatchObject([{ label: 'KILL', samples: 3, xp: '250XP' }])
+  })
+  it('keeps a new payout flash and a concurrent kill in another row separate', () => {
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
+    t.add(0, [parseEvent('KILL 250XP', 26)!])
+    t.add(1 / 3, [parseEvent('KILL 250XP', 26)!])
+    t.add(2, [{ ...parseEvent('KILL +$2,500', 26)!, flash: true }])
+    t.add(7 / 3, [parseEvent('KILL +$2,500', 26)!, parseEvent('KILL 250XP', 65)!])
+    expect(t.finish().map((m) => [m.start, m.samples])).toEqual([
+      [0, 2],
+      [2, 2],
+      [7 / 3, 1],
     ])
   })
 })

@@ -1,11 +1,17 @@
 import { VideoSampleSink } from 'mediabunny'
 import { simd } from 'wasm-feature-detect'
-import { createWorker, OEM, PSM, type Worker, type Word } from 'tesseract.js'
+import { createScheduler, createWorker, OEM, PSM, type Page, type Word } from 'tesseract.js'
 import { openVideo } from './media'
 import { EventTracker, parseEvent, type Reading } from './events'
 import { hud, menuWallet, readWallet, parseBalance, MoneyTimeline } from './wallet'
 
 import { surface, changed, hasText, rewardStrip, payoutFlash, walletImage } from './pixels'
+
+function words(page: Page) {
+  return (page.blocks ?? []).flatMap((b) =>
+    b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
+  )
+}
 
 function eventRows(words: Word[], gray: Uint8Array, w: number, h: number) {
   const center = (word: Word) => (word.bbox.y0 + word.bbox.y1) / 2
@@ -65,9 +71,21 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
     throw Error(
       'Scanning needs WebCodecs and OffscreenCanvas. Open this site in a recent Chrome or Edge browser over HTTPS.',
     )
+  const started = performance.now()
+  const timing = {
+    totalMs: 0,
+    decodeMs: 0,
+    eventOcrMs: 0,
+    walletOcrMs: 0,
+    eventOcrCalls: 0,
+    walletOcrCalls: 0,
+  }
   const input = openVideo(file)
-  let worker: Worker | undefined
-  const cancel = () => input.dispose()
+  const scheduler = createScheduler()
+  const stop = new AbortController()
+  const running = stop.signal
+  const cancel = () => stop.abort(signal.reason)
+  running.addEventListener('abort', () => input.dispose(), { once: true })
   signal.addEventListener('abort', cancel, { once: true })
   try {
     signal.throwIfAborted()
@@ -91,46 +109,69 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
     const feed = surface(hud.width * hud.zoom, hud.height * hud.zoom),
       wallet = surface(hud.walletWidth, hud.top),
       digits = surface(380, 68)
-    const events = new EventTracker(),
+    const events = new EventTracker(hud.rowSpacing * hud.zoom),
       money = new MoneyTimeline()
     const contrast = new Uint8Array(feed.canvas.width * feed.canvas.height)
+    // Only small, parsed results survive the queue. Unchanged samples share a reading.
+    type Feed = { rows: Reading[] }
+    type Wallet = { amount: number | null; required: number }
+    const frames: { time: number; feed: Feed; wallet: Wallet }[] = []
     let previousFeed: Uint8Array | undefined,
-      lastRows: Reading[] = []
+      feedRead: Feed = { rows: [] }
     let previousDigits: Uint8Array | undefined,
-      previousAmount: number | null = null,
       previousBox = ''
+    let walletRead: Wallet = { amount: null, required: 3 }
     const base = new URL(import.meta.env.BASE_URL + 'ocr/', location.origin).href
-    let segmentation: PSM | undefined
-    const recognize = async (image: Blob, mode: PSM) => {
-      if (!worker) {
-        progress(current, duration, 'Loading English OCR')
-        // Model loading errors can arrive through errorHandler before createWorker resolves.
-        let failed!: (reason: unknown) => void
-        const startupError = new Promise<never>((_, reject) => {
-          failed = reject
-        })
-        const opening = createWorker('eng', OEM.LSTM_ONLY, {
+    async function startPool() {
+      progress(current, duration, 'Loading English OCR')
+      const corePath = base + ((await simd()) ? 'core-simd.wasm.js' : 'core.wasm.js')
+      running.throwIfAborted()
+      async function addWorker() {
+        const worker = await createWorker('eng', OEM.LSTM_ONLY, {
           workerPath: base + 'worker.min.js',
-          corePath: base + ((await simd()) ? 'core-simd.wasm.js' : 'core.wasm.js'),
+          corePath,
           langPath: base,
           workerBlobURL: false,
-          errorHandler: failed,
+          errorHandler: (error) => stop.abort(error),
         })
-        void opening.then(
-          (w) => {
-            if (signal.aborted) void w.terminate()
+        if (running.aborted) return worker.terminate()
+        // Measure service time on the assigned worker, excluding time waiting in the queue.
+        scheduler.addWorker({
+          ...worker,
+          async recognize(...args) {
+            const start = performance.now()
+            const opts = args[1]
+            const wallet =
+              opts &&
+              'tessedit_pageseg_mode' in opts &&
+              opts.tessedit_pageseg_mode === PSM.SINGLE_LINE
+            try {
+              return await worker.recognize(...args)
+            } finally {
+              timing[wallet ? 'walletOcrMs' : 'eventOcrMs'] += performance.now() - start
+            }
           },
-          () => {},
-        )
-        worker = await abortable(Promise.race([opening, startupError]), signal)
+        })
       }
-      if (segmentation !== mode) {
-        await abortable(worker.setParameters({ tessedit_pageseg_mode: mode }), signal)
-        segmentation = mode
-      }
-      signal.throwIfAborted()
-      const { data } = await abortable(worker.recognize(image, {}, { blocks: true }), signal)
-      return data
+      const count = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 1))
+      await Promise.all(Array.from({ length: count }, addWorker))
+    }
+    let ready: Promise<void> | undefined
+    const pending = new Set<Promise<void>>()
+    function queue(image: Blob, mode: PSM, save: (page: Page) => void) {
+      // Tesseract applies recognize options to this job and restores them afterward.
+      const options = { tessedit_pageseg_mode: mode, rotateAuto: false }
+      timing[mode === PSM.SINGLE_LINE ? 'walletOcrCalls' : 'eventOcrCalls']++
+      ready ??= startPool()
+      const job = ready
+        .then(() => {
+          running.throwIfAborted()
+          return scheduler.addJob('recognize', image, options, { blocks: true })
+        })
+        .then(({ data }) => save(data))
+        .catch((error) => stop.abort(error))
+        .finally(() => pending.delete(job))
+      pending.add(job)
     }
     // Sample the middle of each third of a second, including a short final interval.
     const sampleTime = (index: number) => (index / 3 + Math.min((index + 1) / 3, duration)) / 2
@@ -140,12 +181,13 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
     let frame = 0,
       current = 0,
       decoded = false
+    let decodeStarted = performance.now()
     for await (const sample of new VideoSampleSink(track).samplesAtTimestamps(times())) {
       current = sampleTime(frame++)
       if (!sample) continue
       decoded = true
       try {
-        signal.throwIfAborted()
+        running.throwIfAborted()
         const w = sample.displayWidth,
           h = sample.displayHeight
         const scale = h / hud.reference,
@@ -172,22 +214,22 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
         h = feed.canvas.height
       if (changed(gray, previousFeed, w)) {
         previousFeed = gray
-        lastRows = []
+        const result: Feed = { rows: [] }
+        feedRead = result
         const strip = rewardStrip(gray, w, contrast)
         if (strip) {
-          const data = await recognize(strip, PSM.SPARSE_TEXT)
-          const words = (data.blocks ?? []).flatMap((b) =>
-            b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
-          )
-          lastRows = eventRows(words, gray, w, h)
+          queue(strip, PSM.SPARSE_TEXT, (page) => {
+            result.rows = eventRows(words(page), gray, w, h)
+          })
         }
       }
-      events.add(current, lastRows)
       const strip = wallet.gray(),
         menu = menuWallet(strip),
         shape = menu ? null : readWallet(strip)
-      let amount = shape
-      if (shape === null || shape !== money.points.at(-1)?.balance) {
+      if (shape !== null) {
+        walletRead = { amount: shape, required: 2 }
+        previousDigits = undefined
+      } else {
         const x = menu?.x ?? hud.walletWidth - hud.gameWidth,
           width = menu?.width ?? hud.gameWidth
         // Exclude the left-hand life total. Require the last amount to end
@@ -199,29 +241,47 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
         if (box !== previousBox || changed(mask, previousDigits, 380)) {
           previousDigits = mask
           previousBox = box
-          previousAmount = null
+          const result: Wallet = { amount: null, required: 3 }
+          walletRead = result
           if (hasText(mask, 380, 68, 4, 3)) {
-            const data = await recognize(walletImage(digits.ctx), PSM.SINGLE_LINE)
-            const words = (data.blocks ?? []).flatMap((b) =>
-              b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words)),
-            )
-            const right = words.at(-1)?.bbox.x1 ?? 0,
-              inset = width * 2 - right
-            const match = data.text.replace(/\s/g, '').match(/[-−–]?\$[\d,]+$/)
-            if (match && inset >= (menu ? 4 : 46) && inset <= (menu ? 28 : 72))
-              previousAmount = parseBalance(match[0])
+            queue(walletImage(digits.ctx), PSM.SINGLE_LINE, (page) => {
+              const right = words(page).at(-1)?.bbox.x1 ?? 0
+              const inset = width * 2 - right
+              const match = page.text.replace(/\s/g, '').match(/[-−–]?\$[\d,]+$/)
+              if (match && inset >= (menu ? 4 : 46) && inset <= (menu ? 28 : 72))
+                result.amount = parseBalance(match[0])
+            })
           }
         }
-        amount = previousAmount ?? shape
       }
-      money.add(current, amount, shape !== null && amount === shape ? 2 : 3)
+      frames.push({ time: current, feed: feedRead, wallet: walletRead })
+      // A frame adds at most two jobs. Stop pulling video before retaining more crops.
+      if (pending.size >= 20) {
+        timing.decodeMs += performance.now() - decodeStarted
+        while (pending.size >= 20) await abortable(Promise.race(pending), running)
+        decodeStarted = performance.now()
+      }
     }
-    signal.throwIfAborted()
+    timing.decodeMs += performance.now() - decodeStarted
+    running.throwIfAborted()
     if (!decoded) throw Error('No video samples could be decoded.')
-    return { events: events.finish(), money: money.points, duration }
+    progress(duration, duration, 'Finishing timeline')
+    await abortable(Promise.all(pending), running)
+    running.throwIfAborted()
+    for (const frame of frames.sort((a, b) => a.time - b.time)) {
+      events.add(frame.time, frame.feed.rows)
+      money.add(frame.time, frame.wallet.amount, frame.wallet.required)
+    }
+    const result = { events: events.finish(), money: money.points, duration }
+    timing.totalMs = performance.now() - started
+    console.info('Wardogs Markers scan timing', timing)
+    return result
+  } catch (error) {
+    running.throwIfAborted()
+    throw error
   } finally {
     signal.removeEventListener('abort', cancel)
-    input.dispose()
-    if (worker) await worker.terminate()
+    stop.abort()
+    await scheduler.terminate()
   }
 }
