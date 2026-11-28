@@ -124,14 +124,14 @@ describe('reward feed', () => {
 
 describe('wallet', () => {
   // Render the original stroke templates back into a normalized 1080p HUD.
-  function draw(value: string) {
+  function draw(value: string, wideEight = false) {
     const gray = new Uint8Array(hud.walletWidth * 56).fill(24),
       offset = hud.walletWidth - hud.gameWidth
     let right = hud.gameWidth - 30
     for (const ch of [...value].reverse()) {
       const fields = templates
         .split(/\r?\n/)
-        .find((l) => l.startsWith(ch + ' '))!
+        .find((l) => l.startsWith(ch === '8' && wideEight ? '8 9 ' : ch + ' '))!
         .split(' ')
       const w = Number(fields[1]),
         ink = fields.slice(2).join(''),
@@ -147,6 +147,7 @@ describe('wallet', () => {
   it('matches actual glyph shapes, including zero and comma groups', () => {
     expect(readWallet(draw('$0'))).toBe(0)
     expect(readWallet(draw('$325,843'))).toBe(325843)
+    expect(readWallet(draw('$355,846', true))).toBe(355846)
     expect(readWallet(new Uint8Array(350 * 56))).toBeNull()
     expect(parseBalance('−$1,234')).toBe(-1234)
     expect(parseBalance('$12,34')).toBeNull()
