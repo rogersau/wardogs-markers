@@ -109,7 +109,10 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
     const feed = surface(hud.width * hud.zoom, hud.height * hud.zoom),
       wallet = surface(hud.walletWidth, hud.top),
       digits = surface(380, 68)
-    let nativeWallet: ReturnType<typeof surface> | undefined
+    // Keep neighbouring pixels for bilinear enlargement at the crop boundary.
+    const nativeWidth = Math.max(hud.width, hud.walletWidth) + 2
+    const nativeHeight = hud.top + hud.height + 2
+    let nativeHud: ReturnType<typeof surface> | undefined
     const events = new EventTracker(hud.rowSpacing * hud.zoom),
       money = new MoneyTimeline()
     const contrast = new Uint8Array(feed.canvas.width * feed.canvas.height)
@@ -183,7 +186,6 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
       current = sampleTime(frame++, duration)
       if (!sample) continue
       decoded = true
-      let walletSource = wallet
       try {
         running.throwIfAborted()
         const w = sample.displayWidth,
@@ -191,34 +193,47 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
         const scale = h / hud.reference,
           fw = Math.min(w, hud.width * scale),
           ww = Math.min(w, hud.walletWidth * scale)
-        sample.draw(
-          feed.ctx,
-          w - fw,
-          hud.top * scale,
-          fw,
-          hud.height * scale,
-          0,
-          0,
-          feed.canvas.width,
-          feed.canvas.height,
-        )
-        // A native-size wallet needs no interpolation. Keep scaled crops on the
-        // software canvas so that the glyph templates see the same edge pixels.
         if (
           scale === 1 &&
-          ww === hud.walletWidth &&
+          w >= nativeWidth &&
+          h >= nativeHeight &&
           sample.visibleRect.width === w &&
           sample.visibleRect.height === h &&
           sample.colorSpace.transfer === 'bt709' &&
           sample.colorSpace.matrix === 'bt709' &&
           sample.colorSpace.primaries === 'bt709'
         ) {
-          nativeWallet ??= surface(hud.walletWidth, hud.top, false)
-          walletSource = nativeWallet
+          nativeHud ??= surface(nativeWidth, nativeHeight, false)
+          sample.draw(
+            nativeHud.ctx, w - nativeWidth, 0, nativeWidth, nativeHeight,
+            0, 0, nativeWidth, nativeHeight,
+          )
+          const image = nativeHud.ctx.getImageData(0, 0, nativeWidth, nativeHeight)
+          // Use the video scaler for the feed and the software canvas scaler for wallet
+          // digits. These round differently and a single level can affect recognition.
+          const crop = new VideoFrame(image.data, {
+            format: 'RGBA',
+            codedWidth: nativeWidth,
+            codedHeight: nativeHeight,
+            timestamp: 0,
+          })
+          try {
+            feed.ctx.drawImage(
+              crop, nativeWidth - hud.width, hud.top, hud.width, hud.height,
+              0, 0, feed.canvas.width, feed.canvas.height,
+            )
+          } finally {
+            crop.close()
+          }
+          const left = nativeWidth - hud.walletWidth
+          wallet.ctx.putImageData(image, -left, 0, left, 0, hud.walletWidth, hud.top)
+        } else {
+          sample.draw(
+            feed.ctx, w - fw, hud.top * scale, fw, hud.height * scale,
+            0, 0, feed.canvas.width, feed.canvas.height,
+          )
+          sample.draw(wallet.ctx, w - ww, 0, ww, hud.top * scale, 0, 0, hud.walletWidth, hud.top)
         }
-        sample.draw(
-          walletSource.ctx, w - ww, 0, ww, hud.top * scale, 0, 0, hud.walletWidth, hud.top,
-        )
       } finally {
         sample.close()
       }
@@ -237,9 +252,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
           })
         }
       }
-      // Upscale the fallback OCR image on the original software canvas. Drawing
-      // directly from a GPU canvas uses different interpolation in Chromium.
-      const strip = walletSource.gray(walletSource === wallet ? undefined : wallet.ctx),
+      const strip = wallet.gray(),
         menu = menuWallet(strip),
         shape = menu ? null : readWallet(strip)
       if (shape !== null) {
