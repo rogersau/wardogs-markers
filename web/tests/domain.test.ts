@@ -120,6 +120,37 @@ describe('reward feed', () => {
       [7 / 3, 1],
     ])
   })
+  it('joins the cash and XP phases of the kill seen through trees in the Steam reel', () => {
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
+    t.add(57 + 1 / 6, [parseEvent('KILL +$2.000-', 26)!])
+    t.add(62.5, [parseEvent('KILL 275XP.', 26)!])
+    t.add(63, [{ ...parseEvent('KILL +$2,000', 26)!, flash: true }])
+    expect(t.finish().map((m) => [m.start, m.end, m.cash, m.xp])).toEqual([
+      [57 + 1 / 6, 62.5, '$2,000', '275XP'],
+      [63, 63, '$2,000', ''],
+    ])
+  })
+  it('rejoins an already-read XP notification after it moves up a row', () => {
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
+    t.add(11 + 1 / 6, [parseEvent('HEADSHOT KILL +$4,500', 68)!])
+    t.add(14.5, [parseEvent('HEADSHOT KILL 303XP', 68)!])
+    t.add(17 + 5 / 6, [parseEvent('HEADSHOT KILL 303XP', 26)!])
+    expect(t.finish()).toMatchObject([{ label: 'HEADSHOT KILL', cash: '$4,500', xp: '303XP', samples: 3 }])
+  })
+  it('reconnects the XP after a menu masks the feed without changing video times', () => {
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
+    t.add(81 + 5 / 6, [parseEvent('KILL +$2,250', 68)!])
+    t.add(84.5, [parseEvent('KILL', 68)!])
+    for (let i = 255; i < 278; i++) t.add(i / 3, [], true)
+    t.add(92 + 5 / 6, [parseEvent('KILL 275XP', 68)!])
+    expect(t.finish()).toMatchObject([{ start: 81 + 5 / 6, end: 92 + 5 / 6, cash: '$2,250', xp: '275XP' }])
+  })
+  it('votes through a single misread XP digit while keeping a distinct assist', () => {
+    const t = new EventTracker(hud.rowSpacing * hud.zoom)
+    for (const [i, xp] of [50, 50, 25, 25, 25, 26, 26, 25, 25].entries())
+      t.add(i / 3, [parseEvent(`REVIVED PLAYER ASSIST ${xp}XP`, 26)!])
+    expect(t.finish().map((m) => [m.xp, m.samples])).toEqual([['50XP', 2], ['25XP', 7]])
+  })
 })
 
 describe('wallet', () => {
@@ -148,14 +179,23 @@ describe('wallet', () => {
     expect(readWallet(draw('$0'))).toBe(0)
     expect(readWallet(draw('$325,843'))).toBe(325843)
     expect(readWallet(draw('$355,846', true))).toBe(355846)
-    expect(readWallet(new Uint8Array(350 * 56))).toBeNull()
+    expect(readWallet(new Uint8Array(hud.walletWidth * hud.top))).toBeNull()
     expect(parseBalance('−$1,234')).toBe(-1234)
     expect(parseBalance('$12,34')).toBeNull()
   })
   it('isolates wallet from the menu token box', () => {
-    const gray = new Uint8Array(350 * 56)
-    for (const x of [110, 210, 219, 301]) for (let y = 14; y < 49; y++) gray[y * 350 + x] = 185
-    expect(menuWallet(gray)).toEqual({ x: 112, width: 97 })
+    const gray = new Uint8Array(hud.walletWidth * hud.top)
+    for (const x of [180, 280, 289, 371])
+      for (let y = 14; y < 49; y++) gray[y * hud.walletWidth + x] = 185
+    expect(menuWallet(gray)).toEqual({ x: 182, width: 97 })
+  })
+  it('finds the account balance to the left of the lobby gold counter', () => {
+    for (const [start, end, iconLeft, iconRight, goldLeft] of [[58, 157, 163, 209, 214], [60, 153, 158, 205, 210]]) {
+      const gray = new Uint8Array(hud.walletWidth * hud.top)
+      for (const x of [start, end, iconLeft, iconRight, goldLeft, 284, 289, 371])
+        for (let y = 14; y < 49; y++) gray[y * hud.walletWidth + x] = 185
+      expect(menuWallet(gray)).toEqual({ x: start + 2, width: end - start - 3 })
+    }
   })
   it('confirms repeated values, ignores noise and preserves chart gaps', () => {
     const m = new MoneyTimeline()

@@ -145,7 +145,8 @@ type Track = {
   y: number
   exact: boolean
   flash: number
-  pending?: { time: number; read: Reading }
+  lastVisible: number
+  pending?: { time: number; visible: number; read: Reading }
 }
 function track(t: number, r: Reading): Track {
   return {
@@ -163,13 +164,15 @@ function track(t: number, r: Reading): Track {
     y: r.y,
     exact: r.exact,
     flash: -Infinity,
+    lastVisible: -Infinity,
   }
 }
-function observe(a: Track, t: number, r: Reading) {
+function observe(a: Track, t: number, visible: number, r: Reading) {
   const m = a.marker
   m.end = t
   m.samples++
   a.y = r.y
+  a.lastVisible = visible
   if (r.flash) a.flash = t
   if (!r.reward) return
   const count = (a.votes.get(r.reward) ?? 0) + 1
@@ -180,9 +183,18 @@ function observe(a: Track, t: number, r: Reading) {
 export class EventTracker {
   private tracks: Track[] = []
   private active: Track[] = []
+  private hidden = 0
+  private previousTime = 0
   constructor(private rowStep: number) {}
-  add(t: number, rows: Reading[]) {
-    this.active = this.active.filter((a) => t - (a.pending?.time ?? a.marker.end) <= 4)
+  add(t: number, rows: Reading[], menu = false) {
+    // The reward feed can resume the same animation when the menu closes.
+    // Keep its visible time separate from the timestamps exported to editors.
+    if (menu && rows.length === 0) this.hidden += t - this.previousTime
+    this.previousTime = t
+    const visible = t - this.hidden
+    this.active = this.active.filter(
+      (a) => visible - (a.pending?.visible ?? a.lastVisible) <= 6 && t - (a.pending?.time ?? a.marker.end) <= 20,
+    )
     const available = new Set(this.active)
     for (const r of rows) {
       const rank = (a: Track) =>
@@ -191,15 +203,21 @@ export class EventTracker {
       let a = [...available]
         .filter((a) => {
           if (a.marker.label !== r.label) return false
-          if (t - (a.pending?.time ?? a.marker.end) <= 2.5) return true
-          // As older rewards expire, a cash notification can move up one row before XP is readable.
+          const gap = t - (a.pending?.time ?? a.marker.end)
+          if (gap <= 2.5) return true
+          // A notification can move up as an older row expires. On busy
+          // backgrounds, the only legible reads can be the initial cash and final XP.
           const rise = a.y - r.y
           const cashToXp = !a.marker.xp && (a.marker.cash !== '' || Number.isFinite(a.flash))
+          const sameXp = a.marker.xp === r.reward
+          const visibleGap = visible - (a.pending?.visible ?? a.lastVisible)
+          const verified = (sameXp || a.marker.cash !== '') && a.marker.known && r.exact
           return (
             !r.flash &&
             r.reward.endsWith('XP') &&
-            (Math.abs(rise) < 14 || (cashToXp && Math.abs(rise - this.rowStep) < 14)) &&
-            (!a.marker.xp || a.marker.xp === r.reward)
+            (Math.abs(rise) < 14 || ((cashToXp || sameXp) && Math.abs(rise - this.rowStep) < 14)) &&
+            (!a.marker.xp || sameXp) &&
+            (gap <= 4 || (verified && (visibleGap <= 4 || cashToXp)))
           )
         })
         .sort((a, b) => rank(a) - rank(b))[0]
@@ -209,30 +227,35 @@ export class EventTracker {
         r.flash &&
         ((a.marker.xp && r.reward.includes('$') && t - a.marker.end > 0.5) ||
           (t - a.marker.start > 3.5 && t - a.flash > 2))
-      const changed =
-        a && r.reward && a.marker.samples >= 2 && a.marker.xp && r.reward !== a.marker.xp
+      const xp = a?.marker.xp
+      // A single mistaken digit on a continuously visible XP row should vote
+      // on the amount instead of opening another notification.
+      const digitNoise =
+        a && xp && r.reward.endsWith('XP') && xp.length === r.reward.length &&
+        t - a.marker.end <= 1 && Math.abs(a.y - r.y) < 14 && distance(xp, r.reward) === 1
+      const changed = a && r.reward && a.marker.samples >= 2 && xp && r.reward !== xp && !digitNoise
       if (a && !fresh && changed && !a.pending) {
-        a.pending = { time: t, read: r }
+        a.pending = { time: t, visible, read: r }
         continue
       }
       const pending = a?.pending
       if (a) a.pending = undefined
-      const split = pending && pending.read.reward === r.reward
+      const split = pending && !digitNoise && pending.read.reward === r.reward
       if (!a || fresh || split) {
         if (a) this.active = this.active.filter((old) => old !== a)
-        if (pending && !split) observe(a, pending.time, pending.read)
+        if (pending && !split) observe(a, pending.time, pending.visible, pending.read)
         a = track(split ? pending.time : t, split ? pending.read : r)
         this.tracks.push(a)
         this.active.push(a)
       }
-      if (pending && (!fresh || split)) observe(a, pending.time, pending.read)
-      observe(a, t, r)
+      if (pending && (!fresh || split)) observe(a, pending.time, pending.visible, pending.read)
+      observe(a, t, visible, r)
     }
   }
   finish(): Marker[] {
     for (const a of this.tracks)
       if (a.pending) {
-        observe(a, a.pending.time, a.pending.read)
+        observe(a, a.pending.time, a.pending.visible, a.pending.read)
         a.pending = undefined
       }
     const tracks = this.tracks.sort((a, b) => a.marker.start - b.marker.start)

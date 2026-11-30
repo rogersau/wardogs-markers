@@ -10,7 +10,7 @@ export const hud = {
   zoom: 2,
   firstRow: 13,
   rowSpacing: 20.9,
-  walletWidth: 350,
+  walletWidth: 420,
   gameWidth: 190,
 }
 const rows = 19,
@@ -130,14 +130,25 @@ export function menuWallet(gray: Uint8Array) {
     }
     return -1
   }
-  const right = border(305, 296)
+  const right = border(hud.walletWidth - 45, hud.walletWidth - 54)
   if (right < 0) return null
   const token = border(right - 44, right - 132)
   if (token < 0) return null
   const end = border(token - 5, token - 12)
   if (end < 0) return null
   const left = border(end - 27, Math.max(3, end - 164))
-  return left < 0 ? null : { x: left + 2, width: end - left - 3 }
+  if (left < 0) return null
+  // The lobby inserts a gold counter and a narrow icon between the account
+  // balance and the rightmost rank box. The in-match menu has no gold counter.
+  if (end - left >= 60 && end - left <= 84) {
+    const iconRight = border(left - 4, left - 9)
+    const iconLeft = iconRight < 0 ? -1 : border(iconRight - 40, iconRight - 54)
+    const balanceRight = iconLeft < 0 ? -1 : border(iconLeft - 4, iconLeft - 8)
+    const balanceLeft = balanceRight < 0 ? -1 : border(balanceRight - 82, balanceRight - 120)
+    if (balanceLeft >= 3)
+      return { x: balanceLeft + 2, width: balanceRight - balanceLeft - 3 }
+  }
+  return { x: left + 2, width: end - left - 3 }
 }
 export interface Balance {
   time: number

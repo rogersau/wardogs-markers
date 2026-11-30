@@ -174,7 +174,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
     // Only small, parsed results survive the queue. Unchanged samples share a reading.
     type Feed = { rows: Reading[] }
     type Wallet = { amount: number | null; required: number }
-    const frames: { time: number; feed: Feed; wallet: Wallet }[] = []
+    const frames: { time: number; feed: Feed; wallet: Wallet; menu: boolean }[] = []
     let previousFeed: Uint8Array | undefined,
       feedRead: Feed = { rows: [] }
     let previousDigits: Uint8Array | undefined,
@@ -324,7 +324,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
           }
         }
       }
-      frames.push({ time: current, feed: feedRead, wallet: walletRead })
+      frames.push({ time: current, feed: feedRead, wallet: walletRead, menu: menu !== null })
       // A frame adds at most two jobs. Stop pulling video before retaining more crops.
       if (pending.size >= 20) {
         timing.decodeMs += performance.now() - decodeStarted
@@ -339,7 +339,7 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
     await abortable(Promise.all(pending), running)
     running.throwIfAborted()
     for (const frame of frames.sort((a, b) => a.time - b.time)) {
-      events.add(frame.time, frame.feed.rows)
+      events.add(frame.time, frame.feed.rows, frame.menu)
       money.add(frame.time, frame.wallet.amount, frame.wallet.required)
     }
     const result = { events: events.finish(), money: money.points, duration }
