@@ -78,16 +78,24 @@ export function disposablePicture(data: Uint8Array, lengthSize: number) {
   return slice
 }
 
+interface DecodeLane {
+  acceleration: HardwareAcceleration
+  reserve: (start: number, end: number) => Promise<boolean>
+  index: number
+}
+
 /** Yield the same presentation samples as samplesAtTimestamps, including held VFR frames. */
 export async function* scanSamples(
   track: InputVideoTrack,
   origin: number,
   duration: number,
   signal: AbortSignal,
+  start = 0,
+  lane?: DecodeLane,
 ) {
   const count = Math.ceil(duration * 3)
   const time = (i: number) => origin + sampleTime(i, duration)
-  let index = 0
+  let index = start
   const config = await track.getDecoderConfig()
   if (
     config?.codec.startsWith('avc1.') &&
@@ -126,7 +134,7 @@ export async function* scanSamples(
     }
     signal.addEventListener('abort', close, { once: true })
     try {
-      decoder.configure(config)
+      decoder.configure(lane ? { ...config, hardwareAcceleration: lane.acceleration } : config)
       while (index < count) {
         signal.throwIfAborted()
         const key = await packets.getKeyPacket(time(index), { verifyKeyPackets: true })
@@ -150,6 +158,13 @@ export async function* scanSamples(
           lastSequence = Math.max(lastSequence, p.sequenceNumber)
         }
         if (!stamps.length) break
+        // Reserve matched packets. Timestamp rounding can put a boundary
+        // sample in the next group even when its requested time is just earlier.
+        if (lane && !(await lane.reserve(index, index + stamps.length))) {
+          index += stamps.length
+          wanted.clear()
+          continue
+        }
         let emitted = 0
         function* available() {
           while (emitted < stamps.length) {
@@ -162,6 +177,7 @@ export async function* scanSamples(
             sample.setRotation(rotation)
             sample.setFlip(flip)
             emitted++
+            if (lane) lane.index = index
             index++
             yield sample
           }
@@ -201,9 +217,96 @@ export async function* scanSamples(
     }
   }
   if (index < count) {
+    if (lane) throw Error('Resume with the standard video reader')
     function* remaining() {
       for (let i = index; i < count; i++) yield time(i)
     }
     yield* new VideoSampleSink(track).samplesAtTimestamps(remaining())
   }
+}
+
+/** Decode independent keyframe groups on two processors and deliver small crops in timeline order. */
+export async function* hudSamples(
+  track: InputVideoTrack,
+  origin: number,
+  duration: number,
+  signal: AbortSignal,
+  referenceHeight: number,
+  readNative: (sample: VideoSample) => ImageData | null,
+) {
+  let consumed = 0
+  if (
+    navigator.hardwareConcurrency >= 12 &&
+    /Windows NT.*Chrom(?:e|ium)\//.test(navigator.userAgent) &&
+    (await track.getCodec()) === 'avc' &&
+    (await track.getDisplayHeight().catch(() => null)) === referenceHeight
+  ) {
+    const stop = new AbortController()
+    const cancel = () => stop.abort(signal.reason)
+    signal.throwIfAborted()
+    signal.addEventListener('abort', cancel, { once: true })
+    let reserved = 0,
+      finished = 0
+    const ready = new Map<number, ImageData>()
+    let wake!: () => void
+    let changed = new Promise<void>((resolve) => {
+      wake = resolve
+    })
+    function notify() {
+      wake()
+      changed = new Promise<void>((resolve) => {
+        wake = resolve
+      })
+    }
+    stop.signal.addEventListener('abort', notify, { once: true })
+    async function reserve(start: number, end: number) {
+      // Limit lookahead to 32 samples plus one keyframe group (at most 24).
+      while (start >= consumed + 32 && !stop.signal.aborted) await changed
+      stop.signal.throwIfAborted()
+      if (start < reserved) return false
+      if (start !== reserved) throw Error('Gap between keyframe groups')
+      reserved = end
+      return true
+    }
+    async function produce(acceleration: HardwareAcceleration) {
+      const lane = { acceleration, reserve, index: 0 }
+      try {
+        for await (const sample of scanSamples(track, origin, duration, stop.signal, 0, lane)) {
+          try {
+            const pixels = sample && readNative(sample)
+            if (!pixels) throw Error('Frame needs the standard HUD crop')
+            ready.set(lane.index, pixels)
+          } finally {
+            sample?.close()
+          }
+          notify()
+        }
+      } catch {
+        // Resume below at the first unconsumed timestamp on a codec or crop failure.
+        stop.abort()
+      } finally {
+        finished++
+        notify()
+      }
+    }
+    const producers = [produce('prefer-hardware'), produce('prefer-software')]
+    try {
+      while (!stop.signal.aborted) {
+        const pixels = ready.get(consumed)
+        if (pixels) {
+          ready.delete(consumed++)
+          notify()
+          yield { pixels }
+        } else if (finished === producers.length) break
+        else await changed
+      }
+      signal.throwIfAborted()
+    } finally {
+      stop.abort()
+      await Promise.all(producers)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+  if (consumed < Math.ceil(duration * 3))
+    yield* scanSamples(track, origin, duration, signal, consumed)
 }
