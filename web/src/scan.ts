@@ -1,4 +1,4 @@
-import { VideoSampleSink } from 'mediabunny'
+import { scanSamples, sampleTime } from './samples'
 import { simd } from 'wasm-feature-detect'
 import { createScheduler, createWorker, OEM, PSM, type Page, type Word } from 'tesseract.js'
 import { openVideo } from './media'
@@ -174,16 +174,12 @@ export async function scan(file: File, signal: AbortSignal, progress: Progress) 
       pending.add(job)
     }
     // Sample the middle of each third of a second, including a short final interval.
-    const sampleTime = (index: number) => (index / 3 + Math.min((index + 1) / 3, duration)) / 2
-    function* times() {
-      for (let i = 0; i / 3 < duration; i++) yield origin + sampleTime(i)
-    }
     let frame = 0,
       current = 0,
       decoded = false
     let decodeStarted = performance.now()
-    for await (const sample of new VideoSampleSink(track).samplesAtTimestamps(times())) {
-      current = sampleTime(frame++)
+    for await (const sample of scanSamples(track, origin, duration, running)) {
+      current = sampleTime(frame++, duration)
       if (!sample) continue
       decoded = true
       try {

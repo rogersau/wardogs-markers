@@ -16,6 +16,7 @@ vi.mock('../src/media', () => ({
   openVideo: () => ({
     getPrimaryVideoTrack: () => ({
       getCodec: () => 'avc',
+      getDecoderConfig: () => null,
       canDecode: () => true,
       getFirstTimestamp: () => 0,
       getDurationFromMetadata: () => 12,
