@@ -5,6 +5,10 @@ import { scan } from '../src/scan'
 const state = vi.hoisted(() => ({
   index: 0,
   closed: 0,
+  height: 1080,
+  transfer: 'bt709',
+  walletCopies: 0,
+  walletOcrDraws: [] as boolean[],
   workers: 0,
   terminated: 0,
   calls: [] as string[],
@@ -34,7 +38,9 @@ vi.mock('mediabunny', () => ({
         state.index++
         yield {
           displayWidth: 1920,
-          displayHeight: 1080,
+          displayHeight: state.height,
+          visibleRect: { width: 1920, height: state.height },
+          colorSpace: { transfer: state.transfer, matrix: 'bt709', primaries: 'bt709' },
           draw() {},
           close() {
             state.closed++
@@ -45,10 +51,18 @@ vi.mock('mediabunny', () => ({
   },
 }))
 vi.mock('../src/pixels', () => ({
-  surface: (width: number, height: number) => ({
-    canvas: { width, height },
-    ctx: { clearRect() {}, drawImage() {} },
-    gray: () => Uint8Array.of(state.index),
+  surface: (width: number, height: number, willReadFrequently = true) => ({
+    canvas: { width, height, willReadFrequently },
+    ctx: {
+      clearRect() {},
+      drawImage(source: { willReadFrequently: boolean }) {
+        state.walletOcrDraws.push(source.willReadFrequently)
+      },
+    },
+    gray: (copyTo?: unknown) => {
+      if (copyTo && !willReadFrequently) state.walletCopies++
+      return Uint8Array.of(state.index)
+    },
   }),
   changed: () => true,
   hasText: () => true,
@@ -86,6 +100,10 @@ beforeEach(() => {
   Object.assign(state, {
     index: 0,
     closed: 0,
+    height: 1080,
+    transfer: 'bt709',
+    walletCopies: 0,
+    walletOcrDraws: [],
     workers: 0,
     terminated: 0,
     calls: [],
@@ -115,6 +133,8 @@ it('bounds queued crops, skips OCR for confident balance changes, and replays re
   state.release()
   const { money, events } = await result
   expect(state.terminated).toBe(4)
+  expect(state.walletCopies).toBe(state.closed)
+  expect(state.walletOcrDraws).toEqual(Array(12).fill(true))
   expect(money.map((p) => p.balance)).toEqual([500, 700, 900])
   expect(events.map((e) => [e.label, e.samples])).toEqual([
     ['KILL', 6],
@@ -129,6 +149,18 @@ it('bounds queued crops, skips OCR for confident balance changes, and replays re
     walletOcrCalls: 12,
   })
 })
+
+it.each([[1440, 'bt709'], [1080, 'pq']] as const)(
+  'keeps the %ip %s wallet on the software canvas',
+  async (height, transfer) => {
+    state.height = height
+    state.transfer = transfer
+    state.release()
+    await scan(new File([], 'test.mp4'), new AbortController().signal, () => {})
+    expect(state.walletCopies).toBe(0)
+    expect(state.walletOcrDraws).toEqual(Array(12).fill(true))
+  },
+)
 
 it.each([
   [2, 2],

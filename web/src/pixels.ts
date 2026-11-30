@@ -1,10 +1,12 @@
 import { hud } from './wallet'
 
-export function surface(w: number, h: number) {
+export function surface(w: number, h: number, willReadFrequently = true) {
   const canvas = new OffscreenCanvas(w, h)
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-  function gray() {
-    const pixels = ctx.getImageData(0, 0, w, h).data,
+  const ctx = canvas.getContext('2d', { willReadFrequently })!
+  function gray(copyTo?: OffscreenCanvasRenderingContext2D) {
+    const image = ctx.getImageData(0, 0, w, h)
+    copyTo?.putImageData(image, 0, 0)
+    const pixels = image.data,
       out = new Uint8Array(w * h)
     for (let i = 0; i < out.length; i++)
       out[i] = (77 * pixels[4 * i] + 150 * pixels[4 * i + 1] + 29 * pixels[4 * i + 2]) >> 8
