@@ -86,7 +86,7 @@ $fs = [IO.File]::Open($reordered, [IO.FileMode]::Append, [IO.FileAccess]::Write)
 try { $fs.Write($free, 0, $free.Length) } finally { $fs.Dispose() }
 foreach ($device in 'cpu','auto') {
     $options = @('--scan','--device',$device,'--all-events','--out',(Join-Path $out "b-$device"),$reordered)
-    $summary = if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @options } else { & $Scanner @options }
+    $summary = if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @options } else { & $Scanner @options | Out-String }
     if ($LASTEXITCODE) { throw "Selective AVC $device scan failed" }
     if ($device -eq 'auto' -and ($summary -join ' ') -notmatch 'CPU \(selective AVC\)') {
         throw "Selective AVC fixture did not use the optimized decoder: $summary"
