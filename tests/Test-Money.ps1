@@ -74,6 +74,16 @@ foreach ($height in 1080,1440) {
 $reordered = Join-Path $out 'wallet-b-frames.mp4'
 & ffmpeg -v error -i $video -vf 'fps=30' -c:v libx264 -pix_fmt yuv420p -preset veryfast -threads 2 -g 91 -bf 2 -b_strategy 0 -b-pyramid none -sc_threshold 0 $reordered
 if ($LASTEXITCODE) { throw 'Selective AVC fixture encode failed' }
+# Pad to 4 bytes below a 4 KiB page boundary so mapped-view slack cannot break box parsing.
+$fileLength = (Get-Item $reordered).Length
+$pad = ((4092 - ($fileLength % 4096)) + 4096) % 4096
+if ($pad -lt 8) { $pad += 4096 }
+$free = New-Object byte[] $pad
+$sizeBytes = [BitConverter]::GetBytes([uint32]$pad); [Array]::Reverse($sizeBytes)
+[Array]::Copy($sizeBytes, 0, $free, 0, 4)
+[Text.Encoding]::ASCII.GetBytes('free', 0, 4, $free, 4) | Out-Null
+$fs = [IO.File]::Open($reordered, [IO.FileMode]::Append, [IO.FileAccess]::Write)
+try { $fs.Write($free, 0, $free.Length) } finally { $fs.Dispose() }
 foreach ($device in 'cpu','auto') {
     $options = @('--scan','--device',$device,'--all-events','--out',(Join-Path $out "b-$device"),$reordered)
     $summary = if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @options } else { & $Scanner @options }

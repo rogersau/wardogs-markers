@@ -68,13 +68,17 @@ internal sealed class HudReader
             high = Math.Max(high, pixels[above + x]);
         }
         bool textured = high - low > 32;
+        Span<int> bg = stackalloc int[W];
         for (int x = 4; x < W - 72; x++)
         {
             int top = pixels[above + x], bottom = pixels[below + x];
-            int background = textured ? (top + bottom) / 2 + 10 : Math.Min(top, bottom);
-            int source = (center - 13) * W + x;
-            for (int dest = (RowHeight / 2 - 13) * W + x; dest <= (RowHeight / 2 + 13) * W + x; dest += W, source += W)
-                row[dest] = (byte)Math.Clamp(3 * (pixels[source] - background), 0, 255);
+            bg[x] = textured ? (top + bottom) / 2 + 10 : Math.Min(top, bottom);
+        }
+        for (int dy = -13; dy <= 13; dy++)
+        {
+            int src = (center + dy) * W, dest = (RowHeight / 2 + dy) * W;
+            for (int x = 4; x < W - 72; x++)
+                row[dest + x] = (byte)Math.Clamp(3 * (pixels[src + x] - bg[x]), 0, 255);
         }
         var retry = Labels.Read(await ocr.Read(row, W, RowHeight));
         return retry.FirstOrDefault(r => r.Known) is { } hit ? hit with { Y = center, FromRetry = true } : null;

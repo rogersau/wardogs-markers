@@ -72,9 +72,10 @@ internal static class Scanner
         args.AddRange(["-i", sparse == null ? v.Path : "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filter, "-threads", "1", "-f", "rawvideo", "pipe:1"]);
         using var p = Media.Start("ffmpeg", args, sparse != null);
         using var reg = token.Register(() => Media.Stop(p));
+        using var feedStop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var err = p.StandardError.ReadToEndAsync();
         Task feed = sparse == null ? Task.CompletedTask : Task.Factory.StartNew(
-            () => sparse.CopyTo(p.StandardInput.BaseStream, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            () => sparse.CopyTo(p.StandardInput.BaseStream, feedStop.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         var pending = new Queue<(double Time, Task<(List<Reading> Rows, bool Menu)> Work)>();
         Task walletWork = Task.CompletedTask;
         int frames = 0, decoded = 0, reported = 0;
@@ -90,7 +91,8 @@ internal static class Scanner
             try
             {
                 var hudWork = Task.Run(() => engine.Read(buffer, time, trace));
-                var moneyWork = ObserveWallet(walletWork, buffer, time);
+                var previousWallet = walletWork;
+                var moneyWork = Task.Run(() => ObserveWallet(previousWallet, buffer, time));
                 walletWork = moneyWork;
                 await Task.WhenAll(hudWork, moneyWork);
                 return (await hudWork, await moneyWork);
@@ -110,6 +112,7 @@ internal static class Scanner
                 updates.Restart();
             }
         }
+        bool succeeded = false;
         try
         {
             while (true)
@@ -150,6 +153,7 @@ internal static class Scanner
             if (p.ExitCode != 0 || (sparse != null && error.Length != 0) || (frames == 0 && v.Duration >= 1.0 / fps))
                 throw new IOException("Video decode failed. " + error.Trim());
             await feed;
+            succeeded = true;
         }
         catch (IOException) when (token.IsCancellationRequested)
         {
@@ -157,9 +161,10 @@ internal static class Scanner
         }
         finally
         {
+            feedStop.Cancel();
             Media.Stop(p);
             try { await Task.WhenAll(pending.Select(x => (Task)x.Work).Append(feed)); }
-            catch when (token.IsCancellationRequested) { }
+            catch when (!succeeded || token.IsCancellationRequested) { }
         }
         string decoder = hardware ? "D3D11" : sparse == null ? "CPU" : "CPU (selective AVC)";
         return new(v, tracker.Finish(), watch.Elapsed.TotalSeconds, frames, decoder) { Money = wallet.Points };

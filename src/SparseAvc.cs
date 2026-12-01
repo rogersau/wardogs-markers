@@ -14,16 +14,28 @@ internal sealed class SparseAvc : IDisposable
     private static readonly HashSet<string> SampleTables = ["stsd", "stts", "ctts", "stsc", "stsz", "stco", "co64", "stss"];
     private readonly MemoryMappedFile mapping;
     private readonly MemoryMappedViewAccessor view;
+    private readonly long length;
     private readonly unsafe byte* data;
     private readonly List<Packet> packets = [];
     private byte[] header = [];
 
     private unsafe SparseAvc(string path)
     {
-        mapping = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         try
         {
-            view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            length = stream.Length;
+            Require(length > 0);
+            mapping = MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, false);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+        try
+        {
+            view = mapping.CreateViewAccessor(0, length, MemoryMappedFileAccess.Read);
             byte* start = null;
             view.SafeMemoryMappedViewHandle.AcquirePointer(ref start);
             data = start + view.PointerOffset;
@@ -89,7 +101,7 @@ internal sealed class SparseAvc : IDisposable
 
     private unsafe ReadOnlySpan<byte> Read(long offset, int size)
     {
-        Require(offset >= 0 && size >= 0 && offset <= view.Capacity - size);
+        Require(offset >= 0 && size >= 0 && offset <= length - size);
         return new(data + offset, size);
     }
 
@@ -166,7 +178,7 @@ internal sealed class SparseAvc : IDisposable
 
     private bool Prepare(long startPts, int rate, CancellationToken token)
     {
-        var root = Boxes(0, view.Capacity);
+        var root = Boxes(0, length);
         Require(!root.Any(box => box.Kind == "moof"));
         var fileType = Get(root, "ftyp");
         var mediaData = Get(root, "mdat");

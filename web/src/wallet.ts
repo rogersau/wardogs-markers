@@ -119,7 +119,7 @@ export function readWallet(gray: Uint8Array, stride = hud.walletWidth): number |
 }
 export function menuWallet(gray: Uint8Array) {
   function border(from: number, to: number) {
-    for (let x = from; x >= to; x--) {
+    for (let x = from; x >= Math.max(3, to); x--) {
       if (
         [19, 31, 43].every((y) => {
           const i = y * hud.walletWidth + x

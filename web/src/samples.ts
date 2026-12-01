@@ -239,6 +239,7 @@ export async function* hudSamples(
     navigator.hardwareConcurrency >= 12 &&
     /Windows NT.*Chrom(?:e|ium)\//.test(navigator.userAgent) &&
     (await track.getCodec()) === 'avc' &&
+    [MP4, QTFF].includes(await track.input.getFormat()) &&
     (await track.getDisplayHeight().catch(() => null)) === referenceHeight
   ) {
     const stop = new AbortController()

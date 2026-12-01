@@ -91,6 +91,8 @@ export function payoutFlash(gray: Uint8Array, w: number, h: number, center: numb
 export function rewardStrip(gray: Uint8Array, width: number, pixels: Uint8Array<ArrayBuffer>) {
   const height = gray.length / width
   pixels.fill(255)
+  const background = new Uint8Array(width)
+  const whiteBox = new Uint8Array(width)
   let bottom = 0
   for (let row = 0; ; row++) {
     const center = Math.round((hud.firstRow + row * hud.rowSpacing) * hud.zoom)
@@ -123,16 +125,22 @@ export function rewardStrip(gray: Uint8Array, width: number, pixels: Uint8Array<
     for (let x = 4; x < width - 72; x++) {
       const above = gray[(center - 14) * width + x],
         below = gray[(center + 14) * width + x]
-      const background = textured ? (above + below) >> 1 : Math.min(above, below)
+      background[x] = textured ? (above + below) >> 1 : Math.min(above, below)
       // The initial cash payout uses dark digits on a white rectangle.
       // Its two pale borders survive even when the scenery outside is dark.
-      const whiteBox =
+      whiteBox[x] =
         x > width - 210 &&
         Math.min(gray[(center - 12) * width + x], gray[(center + 11) * width + x]) > 200
-      for (let y = center - 13; y <= center + 13; y++) {
-        const at = y * width + x
-        const stroke = whiteBox ? 230 - gray[at] : gray[at] - background - 10
-        const ink = Math.max(0, Math.min(255, stroke * (whiteBox ? 1.3 : 3)))
+          ? 1
+          : 0
+    }
+    for (let y = center - 13; y <= center + 13; y++) {
+      const rowOffset = y * width
+      for (let x = 4; x < width - 72; x++) {
+        const at = rowOffset + x
+        const box = whiteBox[x] !== 0
+        const stroke = box ? 230 - gray[at] : gray[at] - background[x] - 10
+        const ink = Math.max(0, Math.min(255, stroke * (box ? 1.3 : 3)))
         pixels[at] = 255 - ink
       }
     }
