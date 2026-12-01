@@ -1,10 +1,15 @@
+using System.Numerics;
+using System.Runtime.Intrinsics;
+
 namespace WardogsMarkers;
 
 internal sealed class HudReader
 {
     private const int W = Scanner.Width, H = Scanner.Height;
     // Reward row centers in the 2x OCR crop. Ignore scenery between HUD slots.
-    private const double FirstRow = 26, RowSpacing = 41.8;
+    private const double FirstRow = 26;
+    internal const double RowSpacing = 41.8;
+    internal const int OcrRowTolerance = 26;
     private readonly EnglishOcr ocr = new();
     private const int RowHeight = 48;
     private readonly byte[] row = new byte[W * RowHeight];
@@ -17,7 +22,21 @@ internal sealed class HudReader
         for (int row = 0; row < h; row++)
         {
             int count = 0;
-            for (int at = row * 2 * W + 6; at < (row * 2 + 1) * W - 70; at += 2)
+            int at = row * 2 * W + 6, end = (row * 2 + 1) * W - 70;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                var brightness = Vector256.Create((byte)125);
+                var contrast = Vector256.Create((byte)34);
+                for (; at <= end - Vector256<byte>.Count; at += Vector256<byte>.Count)
+                {
+                    var pixels = Vector256.LoadUnsafe(ref image[at]);
+                    var background = Vector256.Min(Vector256.LoadUnsafe(ref image[at - 4]), Vector256.LoadUnsafe(ref image[at + 4]));
+                    // The brightness mask rules out byte underflow in the subtraction.
+                    var stroke = Vector256.GreaterThan(pixels, brightness) & Vector256.LessThan(background, pixels - contrast);
+                    count += BitOperations.PopCount(stroke.ExtractMostSignificantBits() & 0x55555555u);
+                }
+            }
+            for (; at < end; at += 2)
                 if (image[at] > 125 && image[at] - Math.Min(image[at - 4], image[at + 4]) > 34) count++;
             edges[row] = count;
         }
@@ -39,15 +58,23 @@ internal sealed class HudReader
 
     private async Task<Reading?> ReadFaintRow(byte[] pixels, int center)
     {
-        // Remove the scenery behind faint letters and leave padding for OCR.
-        for (int dy = -13; dy <= 13; dy++)
+        // Interpolate across textured scenery. A minimum works better on a
+        // flat background but leaves strokes from branches and other clutter.
+        int above = (center - 14) * W, below = (center + 14) * W;
+        int low = 255, high = 0;
+        for (int x = 8; x < W - 72; x += 16)
         {
-            int src = (center + dy) * W, dest = (RowHeight / 2 + dy) * W;
-            for (int x = 4; x < W - 72; x++)
-            {
-                int background = Math.Min(pixels[(center - 14) * W + x], pixels[(center + 14) * W + x]);
-                row[dest + x] = (byte)Math.Clamp(3 * (pixels[src + x] - background), 0, 255);
-            }
+            low = Math.Min(low, pixels[above + x]);
+            high = Math.Max(high, pixels[above + x]);
+        }
+        bool textured = high - low > 32;
+        for (int x = 4; x < W - 72; x++)
+        {
+            int top = pixels[above + x], bottom = pixels[below + x];
+            int background = textured ? (top + bottom) / 2 + 10 : Math.Min(top, bottom);
+            int source = (center - 13) * W + x;
+            for (int dest = (RowHeight / 2 - 13) * W + x; dest <= (RowHeight / 2 + 13) * W + x; dest += W, source += W)
+                row[dest] = (byte)Math.Clamp(3 * (pixels[source] - background), 0, 255);
         }
         var retry = Labels.Read(await ocr.Read(row, W, RowHeight));
         return retry.FirstOrDefault(r => r.Known) is { } hit ? hit with { Y = center, FromRetry = true } : null;
@@ -81,8 +108,13 @@ internal sealed class HudReader
         foreach (int center in centers)
         {
             int y = center * 2;
-            if (Math.Abs(Math.IEEERemainder(y - FirstRow, RowSpacing)) >= 7 || primary.Any(r => Math.Abs(r.Y - y) < 16)) continue;
-            if (await ReadFaintRow(pixels, y) is { } hit) primary.Add(hit);
+            if (Math.Abs(Math.IEEERemainder(y - FirstRow, RowSpacing)) >= 7 || primary.Any(r => r.Label.Length != 0 && Math.Abs(r.Y - y) < 16)) continue;
+            if (await ReadFaintRow(pixels, y) is not { } hit) continue;
+            // A bad vertical box on the first pass can put the same text
+            // between two slots. Keep its amount and use the isolated row's Y.
+            int duplicate = primary.FindIndex(r => r.Label == hit.Label && Math.Abs(r.Y - y) < OcrRowTolerance);
+            if (duplicate >= 0) primary[duplicate] = primary[duplicate] with { Y = y };
+            else primary.Add(hit);
         }
         var readings = primary.Select(r => r with { Flash = PayoutFlash(pixels, r.Y) }).OrderBy(r => r.Y).ToList();
         trace?.Invoke(time, string.Join(" | ", readings.Select(r => $"{r.Raw} [y={r.Y} flash={r.Flash}]")));

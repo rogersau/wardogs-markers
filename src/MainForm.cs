@@ -252,6 +252,11 @@ internal sealed class MainForm : Form
                     int shown = 0;
                     var report = new Progress<ScanUpdate>(u =>
                     {
+                        if (u.Restarted)
+                        {
+                            RefreshTimeline(file);
+                            shown = 0;
+                        }
                         foreach (var row in u.Added)
                             if (selection.Includes(row.Label))
                             {

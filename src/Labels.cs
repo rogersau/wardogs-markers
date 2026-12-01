@@ -40,7 +40,13 @@ internal static partial class Labels
         var suffix = Regex.Match(label, @"\s+(?=[^A-Za-z]*[\d$]|[+*•.][S$]|[S$]\d)[^ ]*(?:\s+[^ ]{1,4}){0,2}$", RegexOptions.IgnoreCase);
         if (suffix.Success && Lookup.ContainsKey(Key(label[..suffix.Index]))) label = label[..suffix.Index];
         if (label.StartsWith("TIP ", StringComparison.OrdinalIgnoreCase) && reward.Success) label = "TIP";
+        string amount = reward.Value.Trim();
+        // OCR can read the thousands separator as a colon. Reject the partial
+        // amount when digits follow, so a later clean read can win the vote.
+        if (amount.Contains('$') && Regex.IsMatch(raw[(reward.Index + reward.Length)..], @"^\s*[:;]\s*\d")) amount = "";
         string key = Key(label);
+        if (key.Length == 0 && amount.Contains('$') && HudEvent.Normalized(amount).Length != 0)
+            return new("", raw, amount, false, y);
         if (key.Length < 3 || key.Length > 60) return null;
         string? best = Lookup.GetValueOrDefault(key);
         if (best == null && key.Length >= 8)
@@ -62,7 +68,7 @@ internal static partial class Labels
             }
         }
         if (best == null && (!reward.Success || !Regex.IsMatch(label, @"^[A-Z][A-Z '\-]{2,45}$"))) return null;
-        return new(best ?? label, raw, reward.Value.Trim(), best != null, y, Exact: best != null && Key(best) == key);
+        return new(best ?? label, raw, amount, best != null, y, Exact: best != null && Key(best) == key);
     }
 
     public static List<Reading> Read(OcrResult result)
@@ -103,15 +109,17 @@ internal sealed class HudEvent(double start, Reading read, string source = "HUD"
     public string Source { get; } = source;
     public double Start { get; } = start;
     public double End { get; private set; } = start;
+    public double LastVisible { get; private set; }
     public Reading First { get; } = read;
     public int Samples { get; private set; }
     public string Cash { get; private set; } = "";
     public string Xp { get; private set; } = "";
     public List<(double Time, Reading Read)> History { get; } = [];
 
-    public void Observe(double time, Reading reading)
+    public void Observe(double time, Reading reading, double? visibleTime = null)
     {
         End = time;
+        LastVisible = visibleTime ?? time;
         Samples++;
         History.Add((time, reading));
         string reward = Normalized(reading.Reward);
@@ -149,21 +157,54 @@ internal sealed class Tracker(double fps)
 {
     public List<HudEvent> Events { get; } = [];
     private readonly List<HudEvent> active = [];
-    public void Add(double time, List<Reading> readings)
+    private double lastFrame, menuTime;
+    public void Add(double time, List<Reading> readings, bool menu = false)
     {
-        active.RemoveAll(e => time - e.End > Math.Max(2.5, 2 / fps));
+        // The game can freeze a notification beneath an open menu and resume
+        // it when the menu closes. Keep its real timestamps in the export.
+        if (menu && readings.Count == 0) menuTime += time - lastFrame;
+        lastFrame = time;
+        double visibleTime = time - menuTime;
+        active.RemoveAll(e => visibleTime - e.LastVisible > 6 || time - e.End > 20);
         var available = new List<HudEvent>(active);
         foreach (var read in readings)
         {
+            if (read.Label.Length == 0) continue;
             // Consume one instance per visible row, including simultaneous identical labels.
             string reward = HudEvent.Normalized(read.Reward);
-            var e = available.Where(a => a.First.Label == read.Label)
+            var e = available.Where(a => a.First.Label == read.Label &&
+                    (time - a.End <= Math.Max(2.5, 2 / fps) || Reappears(a, read, reward, visibleTime)))
                 .OrderByDescending(a => reward.Length > 0 && (a.Cash == reward || a.Xp == reward))
                 .ThenBy(a => Math.Abs(a.History[^1].Read.Y - read.Y)).FirstOrDefault();
             if (e == null) { e = new(time, read); active.Add(e); Events.Add(e); }
             else available.Remove(e);
-            e.Observe(time, read);
+            e.Observe(time, read, visibleTime);
         }
+        foreach (var read in readings)
+        {
+            if (read.Label.Length != 0) continue;
+            // Text over moving scenery can alternate between label-only and
+            // cash-only reads. Attach the amount only to a recent cash flash
+            // in the same slot, and never use it to start an event.
+            var matches = active.Where(e => e.First.Known && e.Cash.Length == 0 && e.Xp.Length == 0 &&
+                time - e.End <= 0.5 && e.History[^1].Read.Flash &&
+                Math.Abs(e.History[^1].Read.Y - read.Y) < HudReader.OcrRowTolerance).Take(2).ToArray();
+            if (matches.Length == 1)
+            {
+                var match = matches[0];
+                match.Observe(time, read with { Label = match.First.Label, Y = match.History[^1].Read.Y }, visibleTime);
+            }
+        }
+    }
+
+    private static bool Reappears(HudEvent e, Reading read, string reward, double visibleTime)
+    {
+        if (!read.Known || !read.Exact || read.Flash || !reward.EndsWith("XP", StringComparison.Ordinal)) return false;
+        double gap = visibleTime - e.LastVisible;
+        bool sameXp = e.Xp == reward && gap <= 4;
+        bool cashThenXp = e.Xp.Length == 0 && e.Cash.Length != 0 && Catalogue.Group(read.Label) == "Kills" && gap <= 6;
+        double rise = e.History[^1].Read.Y - read.Y;
+        return (sameXp || cashThenXp) && (Math.Abs(rise) < 14 || Math.Abs(rise - HudReader.RowSpacing) < 14);
     }
 
     public List<HudEvent> Finish()

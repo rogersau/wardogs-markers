@@ -8,7 +8,7 @@ internal record ScanResult(Video Video, List<HudEvent> Events, double Wall, int 
     public IReadOnlyList<BalancePoint> Money { get; init; } = [];
 }
 internal record LiveRow(double Time, string Label);
-internal record ScanUpdate(double Time, double Duration, int Count, LiveRow[] Added);
+internal record ScanUpdate(double Time, double Duration, int Count, LiveRow[] Added, bool Restarted = false);
 internal static class Scanner
 {
     // HUD geometry in 1080p pixels, anchored to the right edge of the screen.
@@ -31,11 +31,29 @@ internal static class Scanner
         return total > 19 * i;
     }
     public static async Task<ScanResult> Scan(Video v, int fps, IProgress<ScanUpdate>? progress,
-        CancellationToken token, string device = "cpu", Action<double, string>? trace = null)
+        CancellationToken token, string device = "auto", Action<double, string>? trace = null)
     {
+        token.ThrowIfCancellationRequested();
         var watch = Stopwatch.StartNew();
+        int rate = fps == 3 ? 6 : fps;
+        if (device == "auto")
+        {
+            using var sparse = SparseAvc.Open(v, rate, token, trace == null ? null : message => trace(0, message));
+            if (sparse != null)
+                try { return await Decode(v, fps, rate, progress, token, false, sparse, trace, watch); }
+                catch (IOException) when (!token.IsCancellationRequested)
+                {
+                    trace?.Invoke(0, "Selective AVC could not decode this file. Retrying with the ordinary CPU decoder.");
+                    progress?.Report(new(0, v.Duration, 0, [], true));
+                }
+        }
+        return await Decode(v, fps, rate, progress, token, device == "d3d11", null, trace, watch);
+    }
+
+    private static async Task<ScanResult> Decode(Video v, int fps, int rate, IProgress<ScanUpdate>? progress,
+        CancellationToken token, bool hardware, SparseAvc? sparse, Action<double, string>? trace, Stopwatch watch)
+    {
         var engines = Enumerable.Range(0, 3).Select(_ => new HudReader()).ToArray();
-        bool hardware = device == "d3d11";
         var tracker = new Tracker(fps);
         var wallet = new BalanceTracker();
 
@@ -46,25 +64,44 @@ internal static class Scanner
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin" };
         if (hardware) args.AddRange(["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"]);
         string download = hardware ? "hwdownload,format=" + (v.PixelFormat.Contains("10") ? "p010le" : "nv12") + "," : "";
-        int rate = fps == 3 ? 6 : fps;
         int walletWidth = Math.Min(width, Scale(WalletReader.StripWidth));
         string filter = $"setpts=PTS-STARTPTS,fps={rate}:start_time=0:round=up,{download}crop={width}:{top+height}:iw-ow:0,split[feed][header];" +
             $"[feed]crop=iw:{height}:0:{top},scale={Width}:{Height}:flags=bicubic,format=gray[events];" +
             $"[header]crop={walletWidth}:{top}:iw-ow:0,scale={WalletReader.StripWidth}:{WalletReader.Height}:flags=area,format=gray,pad={Width}:ih:0:0[money];" +
             "[events][money]vstack";
-        args.AddRange(["-i", v.Path, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filter, "-threads", "1", "-f", "rawvideo", "pipe:1"]);
-        using var p = Media.Start("ffmpeg", args);
+        args.AddRange(["-i", sparse == null ? v.Path : "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filter, "-threads", "1", "-f", "rawvideo", "pipe:1"]);
+        using var p = Media.Start("ffmpeg", args, sparse != null);
         using var reg = token.Register(() => Media.Stop(p));
         var err = p.StandardError.ReadToEndAsync();
-        var pending = new Queue<(double Time, Task<List<Reading>> Work)>();
+        Task feed = sparse == null ? Task.CompletedTask : Task.Factory.StartNew(
+            () => sparse.CopyTo(p.StandardInput.BaseStream, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var pending = new Queue<(double Time, Task<(List<Reading> Rows, bool Menu)> Work)>();
+        Task walletWork = Task.CompletedTask;
         int frames = 0, decoded = 0, reported = 0;
         byte[] thumbnail = new byte[((Width + 15) / 16) * ((Height + 15) / 16)];
         var updates = Stopwatch.StartNew();
+        async Task<bool> ObserveWallet(Task previous, byte[] buffer, double time)
+        {
+            await previous;
+            return await wallet.Observe(buffer, EventBytes, Width, time, trace);
+        }
+        async Task<(List<Reading>, bool)> ReadFrame(HudReader engine, byte[] buffer, double time)
+        {
+            try
+            {
+                var hudWork = Task.Run(() => engine.Read(buffer, time, trace));
+                var moneyWork = ObserveWallet(walletWork, buffer, time);
+                walletWork = moneyWork;
+                await Task.WhenAll(hudWork, moneyWork);
+                return (await hudWork, await moneyWork);
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+        }
         async Task Consume()
         {
             var (time, work) = pending.Dequeue();
-            var rows = await work;
-            tracker.Add(time, rows);
+            var (rows, menu) = await work;
+            tracker.Add(time, rows, menu);
             if (progress != null && updates.ElapsedMilliseconds >= 180)
             {
                 var added = tracker.Events.Skip(reported).Select(e => new LiveRow(e.Start, e.First.Label)).ToArray();
@@ -101,10 +138,8 @@ internal static class Scanner
                         continue;
                     }
                 }
-                try { await wallet.Observe(buffer, EventBytes, Width, time, trace); }
-                catch { ArrayPool<byte>.Shared.Return(buffer); throw; }
                 var engine = engines[frames % engines.Length];
-                pending.Enqueue((time, Task.Run(() => Recognize(engine, buffer, time, trace))));
+                pending.Enqueue((time, ReadFrame(engine, buffer, time)));
                 frames++;
                 if (pending.Count == engines.Length) await Consume();
             }
@@ -112,23 +147,22 @@ internal static class Scanner
             await p.WaitForExitAsync(token);
             var error = await err;
             token.ThrowIfCancellationRequested();
-            if (p.ExitCode != 0 || (frames == 0 && v.Duration >= 1.0 / fps))
+            if (p.ExitCode != 0 || (sparse != null && error.Length != 0) || (frames == 0 && v.Duration >= 1.0 / fps))
                 throw new IOException("Video decode failed. " + error.Trim());
+            await feed;
+        }
+        catch (IOException) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
         }
         finally
         {
             Media.Stop(p);
-            await Task.WhenAll(pending.Select(x => x.Work));
+            try { await Task.WhenAll(pending.Select(x => (Task)x.Work).Append(feed)); }
+            catch when (token.IsCancellationRequested) { }
         }
-        return new(v, tracker.Finish(), watch.Elapsed.TotalSeconds, frames, hardware ? "D3D11" : "CPU") { Money = wallet.Points };
+        string decoder = hardware ? "D3D11" : sparse == null ? "CPU" : "CPU (selective AVC)";
+        return new(v, tracker.Finish(), watch.Elapsed.TotalSeconds, frames, decoder) { Money = wallet.Points };
     }
 
-    private static async Task<List<Reading>> Recognize(HudReader engine, byte[] pixels, double time, Action<double, string>? trace)
-    {
-        try
-        {
-            return await engine.Read(pixels, time, trace);
-        }
-        finally { ArrayPool<byte>.Shared.Return(pixels); }
-    }
 }

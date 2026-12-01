@@ -22,9 +22,12 @@ internal sealed class BalanceTracker
     private const int GameMinInset = 23, GameMaxInset = 36, MenuMinInset = 2, MenuMaxInset = 14;
     private readonly EnglishOcr engine = new();
     private readonly byte[] magnified = new byte[WalletReader.Width * TextHeight * Zoom * Zoom];
+    private readonly byte[] lastCrop = new byte[WalletReader.Width * TextHeight * Zoom * Zoom];
+    private (int Width, int MinInset, int MaxInset) lastBounds;
+    private long? lastValue;
     private double lastOcr = double.NegativeInfinity;
 
-    public async Task Observe(byte[] frame, int offset, int stride, double time, Action<double, string>? trace)
+    public async Task<bool> Observe(byte[] frame, int offset, int stride, double time, Action<double, string>? trace)
     {
         int gameOffset = offset + WalletReader.StripWidth - WalletReader.Width;
         var menu = WalletReader.MenuWallet(frame.AsSpan(offset), stride);
@@ -33,34 +36,50 @@ internal sealed class BalanceTracker
         if (established && time - lastOcr < 3)
         {
             Record(time, shape!.Value, true);
-            return;
+            return false;
         }
-        if (shape == null && time - lastOcr < 0.45) return;
+        if (shape == null && time - lastOcr < 0.45) return menu.HasValue;
         long? ocr = menu is { } box
-            ? await ReadText(frame, offset + box.Left, stride, box.Width, MenuMinInset, MenuMaxInset)
-            : await ReadText(frame, gameOffset, stride, WalletReader.Width, GameMinInset, GameMaxInset);
+            ? await ReadText(frame, offset + box.Left, stride, box.Width, MenuMinInset, MenuMaxInset, time, trace)
+            : await ReadText(frame, gameOffset, stride, WalletReader.Width, GameMinInset, GameMaxInset, time, trace);
         lastOcr = time;
         trace?.Invoke(time, $"Wallet glyphs {shape} OCR {ocr}");
         // New balances need agreement across time. A change supported by just
         // one reader requires three actual OCR observations of the same string.
         if (ocr.HasValue) Record(time, ocr.Value, ocr == shape);
+        return menu.HasValue;
     }
 
-    private async Task<long?> ReadText(byte[] frame, int offset, int stride, int cropWidth, int minInset, int maxInset)
+    private async Task<long?> ReadText(byte[] frame, int offset, int stride, int cropWidth, int minInset, int maxInset,
+        double time, Action<double, string>? trace)
     {
         int width = cropWidth * Zoom;
         const int height = TextHeight * Zoom;
         for (int y = 0; y < height; y++)
             for (int x = 0; x < width; x++) magnified[y * width + x] = frame[offset + (TextTop + y / Zoom) * stride + x / Zoom];
+        int length = width * height;
+        var bounds = (width, minInset, maxInset);
+        // Reuse the read only when the OCR pixels match exactly. Each sighting
+        // still goes through the normal timing and balance confirmation rules.
+        if (bounds == lastBounds && magnified.AsSpan(0, length).SequenceEqual(lastCrop.AsSpan(0, length))) return lastValue;
         var result = await engine.Read(magnified, width, height);
         var words = result.Lines.SelectMany(l => l.Words).Where(w => w.BoundingRect.Height is >= 16 and <= 49)
             .OrderBy(w => w.BoundingRect.X).ToArray();
-        if (words.Length == 0 || words[^1].BoundingRect.Right < width - maxInset * Zoom || words[^1].BoundingRect.Right > width - minInset * Zoom) return null;
-        string row = string.Concat(words.Select(w => w.Text)).Replace(" ", "");
-        int dollar = row.LastIndexOf('$');
-        if (dollar < 0) return null;
-        var value = WalletReader.Parse(row.AsSpan(dollar));
-        return dollar > 0 && row[dollar - 1] is '-' or '−' ? -value : value;
+        trace?.Invoke(time, $"Wallet crop {cropWidth}px: {result.Text} (right inset {width - (words.LastOrDefault()?.BoundingRect.Right ?? 0):F1}px at {Zoom}x)");
+        long? value = null;
+        if (words.Length > 0 && words[^1].BoundingRect.Right >= width - maxInset * Zoom && words[^1].BoundingRect.Right <= width - minInset * Zoom)
+        {
+            string row = string.Concat(words.Select(w => w.Text)).Replace(" ", "");
+            int dollar = row.LastIndexOf('$');
+            if (dollar >= 0)
+            {
+                value = WalletReader.Parse(row.AsSpan(dollar));
+                if (dollar > 0 && row[dollar - 1] is '-' or '−') value = -value;
+            }
+        }
+        magnified.AsSpan(0, length).CopyTo(lastCrop);
+        lastBounds = bounds;
+        return lastValue = value;
     }
 
     private void Record(double time, long value, bool corroborated)
@@ -84,7 +103,7 @@ internal sealed class BalanceTracker
 // Subtract the box background per column before comparing anti-aliased strokes.
 internal static partial class WalletReader
 {
-    public const int Width = 190, StripWidth = 350, Height = 56;
+    public const int Width = 190, StripWidth = 420, Height = 56;
     // If the HUD font changes, measure the text bounds in a normalized crop.
     // Each wallet-glyphs.txt row stores a symbol, its width and 8x19 ink samples.
     // Windows OCR also reads amounts when a glyph no longer matches a template.
@@ -127,12 +146,22 @@ internal static partial class WalletReader
         int walletRight = FindBorder(pixels, stride, tokenLeft - 5, tokenLeft - 12);
         if (walletRight < 0) return null;
         int walletLeft = FindBorder(pixels, stride, walletRight - 27, Math.Max(3, walletRight - 164));
-        return walletLeft < 0 ? null : (walletLeft + 2, walletRight - walletLeft - 3);
+        if (walletLeft < 0) return null;
+        // In the lobby, a gold counter and a divider sit to the right of the balance.
+        if (walletRight - walletLeft is >= 60 and <= 84)
+        {
+            int dividerRight = FindBorder(pixels, stride, walletLeft - 4, walletLeft - 9);
+            int dividerLeft = dividerRight < 0 ? -1 : FindBorder(pixels, stride, dividerRight - 40, dividerRight - 54);
+            int balanceRight = dividerLeft < 0 ? -1 : FindBorder(pixels, stride, dividerLeft - 4, dividerLeft - 8);
+            int balanceLeft = balanceRight < 0 ? -1 : FindBorder(pixels, stride, balanceRight - 82, balanceRight - 120);
+            if (balanceLeft >= 3) return (balanceLeft + 2, balanceRight - balanceLeft - 3);
+        }
+        return (walletLeft + 2, walletRight - walletLeft - 3);
     }
 
     private static int FindBorder(ReadOnlySpan<byte> pixels, int stride, int from, int to)
     {
-        for (int x = from; x >= to; x--)
+        for (int x = from; x >= Math.Max(3, to); x--)
         {
             bool edge = true;
             for (int y = 19; y <= 43; y += 12)

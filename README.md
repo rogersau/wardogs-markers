@@ -15,6 +15,8 @@ Find kills in your WARDOGS recordings, cut highlight MP4s, and see how much mone
 
 The browser reads MP4, MKV, MOV, and WebM files from disk as needed. It samples the English reward feed and wallet three times a second, skips unchanged strips, and reads changed text locally. The first scan that needs OCR downloads the English reader from this site. A hidden HUD or a reward visible for less than one sample can leave gaps.
 
+The Windows app uses Windows English OCR. For supported H.264 MP4s, it skips non-reference pictures between scan timestamps without lowering the sampling rate. Other files use the regular decoder. Use `--device cpu` on the command line to force regular decoding for comparison.
+
 Highlights include 10 seconds before the first sighting and 5 seconds after the last. Nearby selections are joined. The browser makes a downloadable MP4 for each separate window and copies the original audio when possible. Codec support depends on your browser and hardware, particularly for HEVC. The Windows download includes FFmpeg, FFprobe and .NET and can handle recordings your browser cannot decode.
 
 ## Building from source

@@ -62,7 +62,7 @@ internal static class Program
             int fps = 3;
             bool highlights = false, trace = false;
             var selection = new EventSelection();
-            string device = "cpu";
+            string device = "auto";
             for (int i = 1; i < args.Length; i++)
             {
                 switch (args[i])

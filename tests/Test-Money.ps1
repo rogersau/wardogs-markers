@@ -14,7 +14,7 @@ $font=[Drawing.Font]::new('Bahnschrift',19,[Drawing.GraphicsUnit]::Pixel)
 $format=[Drawing.StringFormat]::new()
 $format.Alignment=[Drawing.StringAlignment]::Far
 $format.LineAlignment=[Drawing.StringAlignment]::Center
-$wallet=@('')*6 + @('$12,000')*12 + @('$99,999') + @('$12,000')*6 + @('$13,500')*12 + @('')*24 + @('$13,500')*9 + @('$10,250')*12 + @('$0')*12 + @('-$100')*12 + @('menu')*18
+$wallet=@('')*6 + @('$12,000')*12 + @('$99,999') + @('$12,000')*6 + @('$13,500')*12 + @('')*24 + @('$13,500')*9 + @('$10,250')*12 + @('$0')*12 + @('-$100')*12 + @('menu')*18 + @('lobby')*18
 try {
     for($i=0;$i -lt $wallet.Count;$i++){
         $bmp=[Drawing.Bitmap]::new(1920,1080)
@@ -27,6 +27,14 @@ try {
                 $g.DrawRectangle([Drawing.Pens]::Silver,1789,14,82,35)
                 $g.DrawString('$8,765',$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1773,32),$format)
                 $g.DrawString('164',$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1864,32),$format)
+            } elseif($wallet[$i] -eq 'lobby') {
+                $g.DrawRectangle([Drawing.Pens]::Silver,1558,14,99,35)
+                $g.DrawRectangle([Drawing.Pens]::Silver,1663,14,46,35)
+                $g.DrawRectangle([Drawing.Pens]::Silver,1714,14,70,35)
+                $g.DrawRectangle([Drawing.Pens]::Silver,1789,14,82,35)
+                $g.DrawString('$4,321',$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1650,32),$format)
+                $g.DrawString('14',$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1777,32),$format)
+                $g.DrawString('86',$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1864,32),$format)
             } elseif($wallet[$i]){
                 $g.DrawString('-$5,100',$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1770,35),$format)
                 $g.DrawString($wallet[$i],$font,[Drawing.Brushes]::White,[Drawing.PointF]::new(1892,35),$format)
@@ -54,9 +62,29 @@ foreach ($height in 1080,1440) {
     $stem = [IO.Path]::GetFileNameWithoutExtension($inputVideo)
     $points = @(Import-Csv "$results/money/$stem.csv")
     $values = $points.balance -join ','
-    if ($values -ne '12000,13500,13500,10250,0,-100,8765' -or $points[-1].net_change -ne '-3235' -or $points[3].change -ne '-3250') {
+    if ($values -ne '12000,13500,13500,10250,0,-100,8765,4321' -or $points[-1].net_change -ne '-7679' -or $points[3].change -ne '-3250') {
         throw "Unexpected ${height}p money timeline [$values]. See $out"
     }
     if (@(Import-Csv "$results/$stem.csv").Count -ne 0) { throw 'Wallet was counted as a kill' }
 }
-"Passed wallet opening, credit, debit, zero, negative, menu token exclusion, hidden HUD, one-frame noise and kills-only export. $out"
+"Passed wallet opening, credit, debit, zero, negative, menu token and gold exclusion, hidden HUD, one-frame noise and kills-only export. $out"
+
+# Exercise the selective decoder: two disposable B pictures between references,
+# a scan grid which includes some of those pictures, and several keyframe groups.
+$reordered = Join-Path $out 'wallet-b-frames.mp4'
+& ffmpeg -v error -i $video -vf 'fps=30' -c:v libx264 -pix_fmt yuv420p -preset veryfast -threads 2 -g 91 -bf 2 -b_strategy 0 -b-pyramid none -sc_threshold 0 $reordered
+if ($LASTEXITCODE) { throw 'Selective AVC fixture encode failed' }
+foreach ($device in 'cpu','auto') {
+    $options = @('--scan','--device',$device,'--all-events','--out',(Join-Path $out "b-$device"),$reordered)
+    $summary = if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @options } else { & $Scanner @options }
+    if ($LASTEXITCODE) { throw "Selective AVC $device scan failed" }
+    if ($device -eq 'auto' -and ($summary -join ' ') -notmatch 'CPU \(selective AVC\)') {
+        throw "Selective AVC fixture did not use the optimized decoder: $summary"
+    }
+}
+foreach ($export in 'wallet-b-frames.csv','wallet-b-frames.srt','money/wallet-b-frames.csv') {
+    if ((Get-FileHash "$out/b-cpu/$export").Hash -ne (Get-FileHash "$out/b-auto/$export").Hash) {
+        throw "Selective AVC changed $export. See $out"
+    }
+}
+"Passed exact event, marker and wallet export parity with selective AVC decoding. $out"

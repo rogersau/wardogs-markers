@@ -33,11 +33,11 @@ try {
 $video=Join-Path $work 'catalogue.mkv'
 & ffmpeg -hide_banner -loglevel error -framerate 1/2 -i "$work/frame%03d.png" -f lavfi -i 'anullsrc=r=48000:cl=stereo' -map 0:v -map 1:a -map 1:a -c:v libx264 -preset ultrafast -pix_fmt yuv420p -r 12 -c:a aac -shortest $video
 if ($LASTEXITCODE) { throw 'Fixture encode failed' }
-function Invoke-Scanner([string[]]$Options) {
+function Invoke-Scanner([string[]]$Options, [string]$Decoder = 'CPU') {
     $summary = if ($Scanner.EndsWith('.dll')) { & dotnet $Scanner @Options }
                else { & $Scanner @Options | Out-String }
     if ($LASTEXITCODE) { throw "Scanner failed ($LASTEXITCODE)" }
-    if (($summary -join ' ') -notmatch '\| CPU \|') { throw "Missing CPU scan summary on stdout: $summary" }
+    if (($summary -join ' ') -notlike "*| $Decoder |*") { throw "Missing $Decoder scan summary on stdout: $summary" }
     $summary | Out-Host
 }
 Invoke-Scanner @('--scan','--all-events','--highlights','--out',$work.FullName,$video)
@@ -89,3 +89,25 @@ if ('HEALED TEAMMATE' -notin $moreRows.types -or 'CONTROL ZONE PRESENCE' -notin 
     throw 'Group and individual event selection failed'
 }
 'Passed kills-only default, Steam clock alignment and group/individual selection.'
+
+# One MP4 exercises disposable B pictures, nonuniform timestamps, an edit
+# offset, and parameter sets repeated in sync samples like a Steam recording.
+$avc = Join-Path $work 'catalogue-avc.mp4'
+& ffmpeg -hide_banner -loglevel error -i $video -map 0:v:0 -vf "fps=30,select='not(eq(mod(n,7),4))'" -fps_mode vfr -c:v libx264 -preset veryfast -pix_fmt yuv420p -threads 2 -g 91 -bf 2 -b_strategy 0 -b-pyramid none -sc_threshold 0 -x264-params repeat-headers=1 $avc
+if ($LASTEXITCODE) { throw 'VFR AVC fixture encode failed' }
+foreach ($rate in 1, 3, 6) {
+    foreach ($mode in 'cpu','auto') {
+        $expected = if ($mode -eq 'auto') { 'CPU (selective AVC)' } else { 'CPU' }
+        Invoke-Scanner @('--scan','--all-events','--fps',$rate,'--device',$mode,'--out',"$work/vfr-$rate-$mode",$avc) $expected
+    }
+    $vfrRows = @(Import-Csv "$work/vfr-$rate-auto/catalogue-avc.csv")
+    if ($vfrRows.Count -eq 0 -or ($rate -ge 3 -and $vfrRows.Count -ne $labels.Count)) {
+        throw "Unexpected event count for VFR AVC at $rate fps. See $work"
+    }
+    foreach ($file in 'catalogue-avc.csv','catalogue-avc.srt','money/catalogue-avc.csv') {
+        if ((Get-FileHash "$work/vfr-$rate-cpu/$file").Hash -ne (Get-FileHash "$work/vfr-$rate-auto/$file").Hash) {
+            throw "Selective AVC changed $file at $rate fps. See $work"
+        }
+    }
+}
+'Passed all three scan settings with matching nonempty AVC event and marker exports.'
